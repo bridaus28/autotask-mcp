@@ -13,7 +13,8 @@ Inputs (environment):
 Outputs in OUT_DIR, each {"rows": [...], "meta": [...]}:
   daily.json    one row per Pacific day
   flags.json    calls in the last 7 days that the call review flagged or that failed
-  phones.json   numbers callers were identified from that are not on their contact
+  phones.json   numbers callers were identified from that are not on their contact and could be
+                added (toll-free, shared and company main numbers are left out)
 
 Reads only. Writes nothing anywhere but OUT_DIR.
 """
@@ -283,7 +284,7 @@ def advise(e):
     elif e["also_called"] or (e["on_file_for"] and not e["main_of"]):
         advice, field, reason = "dont", "", "Don't add: shared number, other people call from it or have it on file"
     elif e["main_of"]:
-        advice, field, reason = "check", "", "Check first: it's the company's main number"
+        advice, field, reason = "dont", "", "Don't add: company main number, it stays on the company so Ivy asks who's calling"
     elif e["access"]:
         advice, field, reason = "check", "", "Check first: the call was about access (password, MFA, sign-in), so confirm with them before trusting it"
     elif personal_id:
@@ -423,6 +424,8 @@ def main():
         del e["on_other_contacts"]
         e["days"] = len(e.pop("day_set"))
         e.update(advise(e))
+        if e["advice"] == "dont":
+            continue  # a to-add list: numbers that should never go on a contact aren't shown
         for k in ("last_name", "main_of"):
             del e[k]
         phones.append(e)
