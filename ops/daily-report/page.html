@@ -39,6 +39,23 @@
 .iv-r { color: var(--color-bad); }
 .iv-kpi-note { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); margin: calc(-1 * var(--cds-gap-md)) 0 0; }
 .iv-select { font: inherit; font-size: var(--cds-font-size-caption); }
+.iv-linkbtn { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: var(--color-border-line); text-underline-offset: 3px; }
+.iv-linkbtn:hover { text-decoration-color: currentColor; }
+.iv-linkbtn::before { content: "\25B8\00A0"; color: var(--color-fg-muted); }
+.iv-linkbtn[aria-expanded="true"]::before { content: "\25BE\00A0"; }
+.iv-table tr.iv-open > td { border-bottom-color: transparent; }
+.iv-detail > td { background: var(--color-bg); padding: var(--cds-pad-md) var(--cds-pad-lg) var(--cds-pad-lg); }
+.iv-d { display: grid; gap: var(--cds-gap-md); max-width: 980px; white-space: normal; }
+.iv-d h3 { font-size: var(--cds-font-size-caption); font-weight: var(--cds-font-weight-medium); color: var(--color-fg-muted); margin: 0 0 var(--cds-gap-xs); text-transform: uppercase; letter-spacing: .04em; }
+.iv-d p { margin: 0; }
+.iv-d ul { margin: 0; padding-left: 1.2em; display: grid; gap: var(--cds-gap-xs); }
+.iv-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--cds-gap-xs) var(--cds-gap-md); }
+.iv-facts div span { display: block; color: var(--color-fg-muted); }
+.iv-links a { margin-right: var(--cds-gap-md); color: inherit; }
+.iv-tx { display: grid; grid-template-columns: 3.2em 3.6em minmax(0, 1fr); gap: 4px var(--cds-gap-sm); max-height: 460px; overflow-y: auto; border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-sm); }
+.iv-tx .t { color: var(--color-fg-muted); }
+.iv-tx .w { font-weight: var(--cds-font-weight-medium); }
+.iv-tx .tool { grid-column: 3; font-family: ui-monospace, monospace; font-size: 11px; color: var(--color-fg-muted); overflow-wrap: anywhere; }
 </style>
 
 <div class="iv">
@@ -86,8 +103,8 @@
     <div class="iv-tablewrap">
       <table class="iv-table" data-source="phones" data-row-key="key">
         <thead><tr>
-          <th data-field="phone">Number</th><th data-field="contact">Contact</th><th>Company</th><th>On the contact now</th><th data-field="reason">Advice</th>
-          <th data-field="line">Line</th><th data-field="caller_id">Caller ID</th><th data-field="also_called">Also called from it</th>
+          <th data-field="phone">Number</th><th data-field="contact">Contact</th><th data-field="caller_id">Caller ID</th><th>Company</th><th>On the contact now</th><th data-field="reason">Advice</th>
+          <th data-field="line">Line</th><th data-field="also_called">Also called from it</th>
           <th data-field="on_file_for">On file for</th><th class="num" data-field="calls">Calls</th><th data-field="last">Last call</th>
           <th data-field="suggested_field">Add to</th><th>Decision</th>
         </tr></thead>
@@ -95,13 +112,27 @@
       </table>
     </div>
     <p class="iv-empty" data-draw="phones-empty">—</p>
-    <p class="iv-msg iv-ok" id="msg-added" hidden>Number added.</p>
-    <p class="iv-msg iv-ok" id="msg-already" hidden>Already on the contact. Nothing changed.</p>
+    <p class="iv-msg iv-ok" id="msg-added" hidden>Number added to the contact.</p>
+    <p class="iv-msg iv-ok" id="msg-already" hidden>That number is already on the contact. Marked done.</p>
     <p class="iv-msg iv-ok" id="msg-rejected" hidden>Rejected. It won't be proposed again.</p>
     <p class="iv-msg iv-warn" id="msg-pick" hidden>Pick a field in "Add to" first.</p>
     <p class="iv-msg iv-warn" id="msg-occupied" hidden>That field already holds a different number. Nothing was changed. Pick an empty field, or edit the contact in Autotask.</p>
     <p class="iv-bad iv-msg" id="msg-mcp" hidden>Couldn't reach Autotask through StackJack. Nothing was changed. Check that StackJack is connected and allowed for this page.</p>
     <p class="iv-bad iv-msg" id="msg-save" hidden>The decision wasn't saved. Recording decisions needs edit access to this page.</p>
+  </section>
+
+  <section class="iv-card" id="approved">
+    <h2 class="iv-h">Numbers approved in the last 7 days (<span data-draw="approved-count" data-source="approved_phones">—</span>)</h2>
+    <p class="iv-note">Numbers added to a contact from this page.</p>
+    <div class="iv-tablewrap">
+      <table class="iv-table" data-source="approved_phones" data-row-key="id">
+        <thead><tr>
+          <th data-field="at">Approved</th><th data-field="phone">Number</th><th data-field="contact">Contact</th><th data-field="field">Added to</th>
+        </tr></thead>
+        <tbody data-draw="approved-body"></tbody>
+      </table>
+    </div>
+    <p class="iv-empty" data-draw="approved-empty">—</p>
   </section>
 
   <section class="iv-card" id="calls-chart">
@@ -130,7 +161,7 @@
 
   <section class="iv-card" id="flags">
     <h2 class="iv-h">Calls flagged in the last 7 days</h2>
-    <p class="iv-note">From ElevenLabs' review of each call. Identity leak, made something up, tool failed and failed calls are serious; the rest are quality signals. Open a call in ElevenLabs by its conversation ID.</p>
+    <p class="iv-note">From ElevenLabs' review of each call. Identity leak, made something up, tool failed and failed calls are serious; the rest are quality signals. Click a call to read why it was flagged, the call details and the full transcript.</p>
     <div class="iv-tablewrap">
       <table class="iv-table" data-source="flags" data-row-key="conversation">
         <thead><tr>
@@ -263,7 +294,7 @@ ivText('k-flag-avg', 'week_avg', 'flagged', function (v) { return v === null ? '
 
 dash.draw('day-shown', function (el) {
   var r = ivRow('daily');
-  el.textContent = r ? d3.utcFormat('%A, %b %-d')(new Date(r.date + 'T00:00:00Z')) : '\u2014';
+  el.textContent = r ? d3.utcFormat('%A, %b %-d')(new Date(r.date + 'T00:00:00Z')) : '—';
 });
 
 dash.draw('phones-count', function (el) {
@@ -322,16 +353,87 @@ ivChart('chart-ident', ['id_by_phone', 'id_by_name', 'unidentified'], ['By phone
 
 function ivCell(tr, text, cls) { var td = document.createElement('td'); td.textContent = text; if (cls) td.className = cls; tr.appendChild(td); return td; }
 
+var IV_FLAG_OPEN = {};
+function ivDetailObj(r) {
+  var d = r.detail;
+  if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { d = null; } }
+  return d && typeof d === 'object' ? d : null;
+}
+function ivEl(tag, text, cls) { var e = document.createElement(tag); if (text !== undefined && text !== null) e.textContent = text; if (cls) e.className = cls; return e; }
+function ivMmss(v) { v = Number(v) || 0; return Math.floor(v / 60) + ':' + String(Math.round(v % 60)).padStart(2, '0'); }
+function ivFlagDetail(r, cols) {
+  var row = ivEl('tr', null, 'iv-detail'); row.setAttribute('data-key', r.conversation + '__detail');
+  var td = ivEl('td'); td.colSpan = cols; row.appendChild(td);
+  var box = ivEl('div', null, 'iv-d'); td.appendChild(box);
+  var d = ivDetailObj(r);
+  if (!d) { box.appendChild(ivEl('p', 'No transcript in this file yet. It arrives with the next morning refresh.', 'iv-empty')); return row; }
+  var sec;
+  if (d.summary) { sec = ivEl('div'); sec.appendChild(ivEl('h3', 'Summary')); sec.appendChild(ivEl('p', d.summary)); box.appendChild(sec); }
+  if (d.reviews && d.reviews.length) {
+    sec = ivEl('div'); sec.appendChild(ivEl('h3', 'Why it was flagged'));
+    var ul = ivEl('ul');
+    d.reviews.forEach(function (v) {
+      var li = ivEl('li'); li.appendChild(ivEl('strong', v.label, v.serious ? 'iv-bad' : ''));
+      if (v.why) li.appendChild(document.createTextNode(': ' + v.why));
+      ul.appendChild(li);
+    });
+    sec.appendChild(ul); box.appendChild(sec);
+  }
+  sec = ivEl('div'); sec.appendChild(ivEl('h3', 'Call details'));
+  var facts = ivEl('div', null, 'iv-facts');
+  function fact(label, value) { var f = ivEl('div'); f.appendChild(ivEl('span', label)); f.appendChild(document.createTextNode(value)); facts.appendChild(f); return f; }
+  (d.facts || []).forEach(function (f) { fact(f.label, f.label === 'Caller number' ? ivFmt.phone(f.value) : f.value); });
+  if (d.company_id) {
+    var fco = fact('Company', '…');
+    ivCompany(d.company_id).then(function (co) { fco.lastChild.textContent = co.companyName || ('Company ' + d.company_id); })
+      .catch(function () { fco.lastChild.textContent = 'Company ' + d.company_id; });
+  }
+  if (d.reason) { var fr = fact('Call reason', d.reason); fr.style.gridColumn = '1 / -1'; }
+  sec.appendChild(facts); box.appendChild(sec);
+  var links = ivEl('p', null, 'iv-links');
+  if (/^conv_[A-Za-z0-9]+$/.test(r.conversation)) {
+    var el = ivEl('a', 'Open in ElevenLabs'); el.href = 'https://elevenlabs.io/app/agents/history/' + r.conversation; el.target = '_blank'; el.rel = 'noopener'; links.appendChild(el);
+  }
+  if (/^T\d{8}\.\d{4}$/.test(r.ticket || '')) {
+    var at = ivEl('a', 'Open ticket ' + r.ticket + ' in Autotask'); at.href = 'https://ww15.autotask.net/Autotask/AutotaskExtend/ExecuteCommand.aspx?Code=OpenTicketDetail&TicketNumber=' + r.ticket; at.target = '_blank'; at.rel = 'noopener'; links.appendChild(at);
+  }
+  links.appendChild(ivEl('span', r.conversation, 'iv-mono'));
+  box.appendChild(links);
+  sec = ivEl('div'); sec.appendChild(ivEl('h3', 'Transcript'));
+  var tx = ivEl('div', null, 'iv-tx');
+  (d.transcript || []).forEach(function (t) {
+    if (t.text) { tx.appendChild(ivEl('div', ivMmss(t.t), 't')); tx.appendChild(ivEl('div', t.who, 'w')); tx.appendChild(ivEl('div', t.text)); }
+    (t.tools || []).forEach(function (c) { tx.appendChild(ivEl('div', '→ ' + c.name + ' ' + c.args, 'tool')); });
+    (t.results || []).forEach(function (c) { tx.appendChild(ivEl('div', '← ' + c.name + (c.error ? ' (error) ' : ' ') + c.result, 'tool' + (c.error ? ' iv-bad' : ''))); });
+  });
+  sec.appendChild(tx); box.appendChild(sec);
+  return row;
+}
+
 dash.draw('flags-body', function (tb) {
   var d = dash.data('flags');
   tb.replaceChildren();
   if (d.status !== 'ok') return;
+  var cols = 7;
   d.data.forEach(function (r) {
     var tr = document.createElement('tr'); tr.setAttribute('data-key', r.conversation);
-    ivCell(tr, r.when); ivCell(tr, r.caller); ivCell(tr, r.title);
+    ivCell(tr, r.when); ivCell(tr, r.caller);
+    var tdc = ivCell(tr, '');
+    var btn = ivEl('button', r.title || 'Untitled call', 'iv-linkbtn'); btn.type = 'button';
+    tdc.appendChild(btn);
     ivCell(tr, r.issues, (r.serious === true || r.serious === 'true') ? 'iv-bad' : '');
     ivCell(tr, r.outcome); ivCell(tr, r.ticket || ''); ivCell(tr, r.conversation, 'iv-mono');
     tb.appendChild(tr);
+    var detail = null;
+    function show(open) {
+      IV_FLAG_OPEN[r.conversation] = open;
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      tr.classList.toggle('iv-open', open);
+      if (open && !detail) { detail = ivFlagDetail(r, cols); tr.after(detail); }
+      else if (!open && detail) { detail.remove(); detail = null; }
+    }
+    btn.addEventListener('click', function () { show(!IV_FLAG_OPEN[r.conversation]); });
+    show(!!IV_FLAG_OPEN[r.conversation]);
   });
 });
 dash.draw('flags-empty', function (el) {
@@ -413,7 +515,7 @@ function ivOnContact(c, want) {
     }
     parts.push(IV_FIELDS[f] + ' ' + ivFmt.phone(d) + note);
   });
-  return parts.length ? parts.join(' \u00b7 ') : 'No numbers';
+  return parts.length ? parts.join(' · ') : 'No numbers';
 }
 
 async function ivApprove(r, field, btns) {
@@ -453,6 +555,7 @@ async function ivReject(r, btns) {
 }
 
 var IV_ADVICE = { add: 'iv-g', check: 'iv-y', dont: 'iv-r' };
+var IV_FILL_ORDER = ['alternatePhone', 'phone', 'mobilePhone'];
 var IV_ORDER = { add: 0, check: 1, dont: 2 };
 
 dash.draw('phones-body', function (tb) {
@@ -467,18 +570,10 @@ dash.draw('phones-body', function (tb) {
       var tr = document.createElement('tr'); tr.setAttribute('data-key', r.key);
       ivCell(tr, ivFmt.phone(r.phone));
       ivCell(tr, r.contact || ('Contact ' + r.contact_id));
-      var tdCo = ivCell(tr, '\u2026'), tdNow = ivCell(tr, '\u2026');
-      (function (r, tdCo, tdNow) {
-        ivContact(r.contact_id).then(function (c) {
-          tdNow.textContent = ivOnContact(c, ivDigits(r.phone));
-          if (/this number|1 digit off/.test(tdNow.textContent)) tdNow.className = 'iv-warn';
-          return ivCompany(c.companyID || r.company_id);
-        }).then(function (co) { tdCo.textContent = co.companyName || ''; })
-          .catch(function () { if (tdCo.textContent === '\u2026') tdCo.textContent = ''; if (tdNow.textContent === '\u2026') tdNow.textContent = 'Not read'; });
-      })(r, tdCo, tdNow);
-      ivCell(tr, r.reason || '', IV_ADVICE[r.advice] || '');
-      ivCell(tr, r.line || '');
       ivCell(tr, r.caller_id || '');
+      var tdCo = ivCell(tr, '…'), tdNow = ivCell(tr, '…');
+      var tdAdv = ivCell(tr, r.reason || '', IV_ADVICE[r.advice] || '');
+      ivCell(tr, r.line || '');
       ivCell(tr, r.also_called || '');
       ivCell(tr, r.on_file_for || '');
       ivCell(tr, ivFmt.n(r.calls), 'num');
@@ -495,8 +590,63 @@ dash.draw('phones-body', function (tb) {
       a.addEventListener('click', function () { ivApprove(r, sel.value, [a, x, sel]); });
       x.addEventListener('click', function () { ivReject(r, [a, x, sel]); });
       td.appendChild(a); td.appendChild(x); tr.appendChild(td);
+      // Check the contact as it is now: the number may already be there, or the suggested field may be taken.
+      (function (r, tdCo, tdNow, tdAdv, sel, a) {
+        ivContact(r.contact_id).then(function (c) {
+          var want = ivDigits(r.phone);
+          tdNow.textContent = ivOnContact(c, want);
+          if (/this number|1 digit off/.test(tdNow.textContent)) tdNow.className = 'iv-warn';
+          var have = Object.keys(IV_FIELDS).filter(function (f) { return ivDigits(c[f]) === want; })[0];
+          if (have) {
+            tdAdv.textContent = 'Already on the contact (' + IV_FIELDS[have] + '). Nothing to add: mark it done.';
+            tdAdv.className = 'iv-g'; sel.value = have; a.textContent = 'Mark done';
+          } else if (r.advice !== 'dont' && sel.value && ivDigits(c[sel.value])) {
+            var taken = sel.value;
+            var free = IV_FILL_ORDER.filter(function (f) { return !ivDigits(c[f]); })[0];
+            sel.value = free || '';
+            tdAdv.textContent = (r.reason || '') + '. ' + IV_FIELDS[taken] + ' already holds ' + ivFmt.phone(c[taken]) +
+              (free ? ', so this would go in ' + IV_FIELDS[free] + '.' : ', and all three phone fields are full: edit the contact in Autotask.');
+          }
+          return ivCompany(c.companyID || r.company_id);
+        }).then(function (co) { tdCo.textContent = co.companyName || ''; })
+          .catch(function () { if (tdCo.textContent === '…') tdCo.textContent = ''; if (tdNow.textContent === '…') tdNow.textContent = 'Not read'; });
+      })(r, tdCo, tdNow, tdAdv, sel, a);
       tb.appendChild(tr);
     });
+});
+var IV_APPROVED_DAYS = 7;
+dash.calc('approved_phones', {
+  title: 'Numbers approved in the last 7 days',
+  description: 'Saved decisions marked approved, newest first.',
+  inputs: ['decisions'],
+  fn: function (decisions) {
+    var since = Date.now() - IV_APPROVED_DAYS * 864e5;
+    return (decisions || []).filter(function (d) { return d.decision === 'approved' && d.at && Date.parse(d.at) >= since; })
+      .sort(function (a, b) { return Date.parse(b.at) - Date.parse(a.at); })
+      .map(function (d) { return { id: d.id, at: d.at, phone: d.phone, contact: d.contact || ('Contact ' + d.contact_id), field: d.field || '' }; });
+  }
+});
+dash.draw('approved-count', function (el) {
+  var d = dash.data('approved_phones');
+  el.textContent = d.status === 'ok' ? String(d.data.length) : '—';
+});
+dash.draw('approved-body', function (tb) {
+  var d = dash.data('approved_phones');
+  tb.replaceChildren();
+  if (d.status !== 'ok') return;
+  d.data.forEach(function (r) {
+    var tr = document.createElement('tr'); tr.setAttribute('data-key', encodeURIComponent(r.id));
+    ivCell(tr, d3.timeFormat('%a %-m/%-d %-I:%M %p')(new Date(r.at)));
+    ivCell(tr, ivFmt.phone(r.phone));
+    ivCell(tr, r.contact);
+    ivCell(tr, IV_FIELDS[r.field] || r.field);
+    tb.appendChild(tr);
+  });
+});
+dash.draw('approved-empty', function (el) {
+  var d = dash.data('approved_phones');
+  if (d.status === 'error' || dash.data('decisions').status === 'error') { el.textContent = 'The decisions did not load.'; return; }
+  el.textContent = d.status === 'ok' && d.data.length === 0 ? 'None approved in the last 7 days.' : '';
 });
 dash.draw('phones-empty', function (el) {
   var d = dash.data('pending_phones');

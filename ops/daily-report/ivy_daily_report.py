@@ -150,7 +150,56 @@ def classify(d):
         "cnam": (dv.get("caller_name_lookup") or "").strip(), "caller_type": dv.get("caller_type_lookup") or "",
         "last_name": (dv.get("confirmed_last_name") or "").strip(),
         "on_file": on_file, "main_of": main_of or "",
+        "detail": d,
     }
+
+
+IDENT_LABELS = {"phone": "By phone number", "name": "By name and company", "unidentified": "Not identified"}
+
+
+def _short(v, n):
+    v = v if isinstance(v, str) else json.dumps(v)
+    v = " ".join(v.split())
+    return v if len(v) <= n else v[:n - 1] + "\u2026"
+
+
+def flag_detail(c):
+    """What a reviewer needs to judge a flagged call without opening ElevenLabs."""
+    d = c["detail"]
+    an = d.get("analysis") or {}
+    ev = an.get("evaluation_criteria_results") or {}
+    reviews = [{"label": FLAG_CRITERIA[k], "serious": k in SERIOUS,
+                "why": (ev.get(k) or {}).get("rationale") or ""} for k in c["flags"]]
+    if c["outcome"] == "failed":
+        reviews.append({"label": failure_label(c), "serious": True, "why": c["term"]})
+    turns = []
+    for t in d.get("transcript") or []:
+        tools = [{"name": x.get("tool_name") or "", "args": _short(x.get("params_as_json") or "", 300)}
+                 for x in t.get("tool_calls") or []]
+        results = [{"name": x.get("tool_name") or "", "error": bool(x.get("is_error")),
+                    "result": _short(x.get("result_value") or "", 400)} for x in t.get("tool_results") or []]
+        msg = (t.get("message") or "").strip()
+        if not (msg or tools or results):
+            continue
+        turns.append({"t": t.get("time_in_call_secs") or 0,
+                      "who": "Ivy" if t.get("role") == "agent" else "Caller",
+                      "text": msg, "tools": tools, "results": results})
+    dc = {k: (v or {}).get("value") for k, v in (an.get("data_collection_results") or {}).items()}
+    facts = [
+        {"label": "Caller number", "value": c["phone"]},
+        {"label": "Identified", "value": IDENT_LABELS.get(c["ident"], c["ident"])},
+        {"label": "Caller ID name", "value": c["cnam"].title()},
+        {"label": "Line", "value": LINE_LABELS.get(c["line_type"], c["line_type"])},
+        {"label": "Ended", "value": c["term"]},
+        {"label": "Length", "value": f'{c["dur"] // 60}:{c["dur"] % 60:02d}'},
+        {"label": "Intent", "value": dc.get("caller_intent") or ""},
+        {"label": "Routed to", "value": dc.get("call_routed_to") or ""},
+        {"label": "Sentiment", "value": dc.get("caller_sentiment") or ""},
+    ]
+    return {"summary": an.get("transcript_summary") or dc.get("call_summary") or "",
+            "reason": c["reason"], "reviews": reviews,
+            "facts": [f for f in facts if f["value"]], "transcript": turns,
+            "contact_id": c["contact_id"], "company_id": c["company_id"]}
 
 
 # ---------- 1Stream ----------
@@ -228,23 +277,25 @@ def advise(e):
     same_name = bool(e["also_called"]) and all(
         n.strip().lower() == e["contact"].strip().lower() for n in e["also_called"].split(","))
     if lt == "tollFree":
-        advice, field, reason = "dont", "", "Toll-free trunk"
+        advice, field, reason = "dont", "", "Don't add: toll-free number, not a personal line"
     elif same_name and not (e["on_file_for"] and not e["main_of"]):
-        advice, field, reason = "check", "", "Duplicate contact record"
+        advice, field, reason = "check", "", "Check first: another contact with the same name called from it (duplicate contact?)"
     elif e["also_called"] or (e["on_file_for"] and not e["main_of"]):
-        advice, field, reason = "dont", "", "Shared number"
+        advice, field, reason = "dont", "", "Don't add: shared number, other people call from it or have it on file"
     elif e["main_of"]:
-        advice, field, reason = "check", "", "Company main number"
+        advice, field, reason = "check", "", "Check first: it's the company's main number"
     elif e["access"]:
-        advice, field, reason = "check", "", "Access call: verify first"
+        advice, field, reason = "check", "", "Check first: the call was about access (password, MFA, sign-in), so confirm with them before trusting it"
     elif personal_id:
-        advice, field, reason = "add", "", "Caller ID is their name"
+        advice, field, reason = "add", "", "Add: caller ID shows their name"
     elif e["days"] >= 2:
-        advice, field, reason = "add", "", f'Called on {e["days"]} days'
+        advice, field, reason = "add", "", f'Add: they called from it on {e["days"]} different days'
     else:
-        advice, field, reason = "check", "", "One day, caller ID not their name"
+        shown = ("caller ID is blank" if not cnam.strip() else
+                 f'caller ID shows "{e["cnam"].strip().title()}", not their name')
+        advice, field, reason = "check", "", f"Check first: only one day of calls and {shown}, so nothing confirms it's theirs"
     # Which field it belongs in, whatever the advice.
-    if advice != "dont" and reason != "Company main number":
+    if advice != "dont" and not e["main_of"]:
         field = ("mobilePhone" if lt == "mobile" else
                  "phone" if personal_id or e["caller_type"] == "BUSINESS" else "alternatePhone")
     line = LINE_LABELS.get(lt, lt or "Unknown")
@@ -331,6 +382,7 @@ def main():
             "outcome": c["outcome"].replace("_", " "),
             "secs": c["dur"],
             "ticket": c["ticket"],
+            "detail": flag_detail(c),
         })
 
     # Phone numbers to add: identified callers whose number is not on their contact.
