@@ -99,7 +99,7 @@
 
   <section class="iv-card" id="phones">
     <h2 class="iv-h">Phone numbers to add (<span data-draw="phones-count">—</span>)</h2>
-    <p class="iv-note">Callers identified by name and company from a number not on their contact. Toll-free, shared and company main numbers are left out, since they never go on a contact, and a number someone has since added drops off by itself. Approve writes the number to the field in "Add to", using your own Autotask access through StackJack, and never overwrites a number already there.</p>
+    <p class="iv-note">Callers identified by name and company from a number not on their contact. Toll-free numbers and numbers Autotask already has on other contacts or as a company main number are left out. Duplicate contacts to merge and shared lines Autotask doesn't know yet stay in, without Approve. A number someone has since added drops off by itself. Approve writes the number to the field in "Add to", using your own Autotask access through StackJack, and never overwrites a number already there.</p>
     <div class="iv-tablewrap">
       <table class="iv-table" data-source="phones" data-row-key="key">
         <thead><tr>
@@ -553,9 +553,9 @@ async function ivReject(r, btns) {
   catch (e) { ivShow('msg-save'); btns.forEach(function (b) { b.disabled = false; }); }
 }
 
-var IV_ADVICE = { add: 'iv-g', check: 'iv-y', dont: 'iv-r' };
+var IV_ADVICE = { add: 'iv-g', check: 'iv-y', merge: 'iv-y', company: 'iv-y', dont: 'iv-r' };
 var IV_FILL_ORDER = ['alternatePhone', 'phone', 'mobilePhone'];
-var IV_ORDER = { add: 0, check: 1, dont: 2 };
+var IV_ORDER = { add: 0, merge: 1, company: 1, check: 2, dont: 3 };
 
 dash.draw('phones-body', function (tb) {
   var p = dash.data('phones'), dec = dash.data('decisions');
@@ -589,6 +589,8 @@ dash.draw('phones-body', function (tb) {
       a.addEventListener('click', function () { ivApprove(r, sel.value, [a, x, sel]); });
       x.addEventListener('click', function () { ivReject(r, [a, x, sel]); });
       td.appendChild(a); td.appendChild(x); tr.appendChild(td);
+      // A duplicate to merge or a company line: nothing to write to this contact, so no Approve.
+      if (r.advice === 'merge' || r.advice === 'company') { sel.hidden = true; a.hidden = true; x.textContent = 'Dismiss'; }
       // Check the contact as it is now: the number may already be there, or the suggested field may be taken.
       (function (r, tdCo, tdNow, tdAdv, sel, a) {
         ivContact(r.contact_id).then(function (c) {

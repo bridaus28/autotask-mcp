@@ -14,7 +14,8 @@ Outputs in OUT_DIR, each {"rows": [...], "meta": [...]}:
   daily.json    one row per Pacific day
   flags.json    calls in the last 7 days that the call review flagged or that failed
   phones.json   numbers callers were identified from that are not on their contact and could be
-                added (toll-free, shared and company main numbers are left out)
+                added, plus duplicate contacts to merge and company lines Autotask doesn't know
+                (toll-free, known shared and known company main numbers are left out)
 
 Reads only. Writes nothing anywhere but OUT_DIR.
 """
@@ -280,9 +281,14 @@ def advise(e):
     if lt == "tollFree":
         advice, field, reason = "dont", "", "Don't add: toll-free number, not a personal line"
     elif same_name and not (e["on_file_for"] and not e["main_of"]):
-        advice, field, reason = "check", "", "Check first: another contact with the same name called from it (duplicate contact?)"
-    elif e["also_called"] or (e["on_file_for"] and not e["main_of"]):
-        advice, field, reason = "dont", "", "Don't add: shared number, other people call from it or have it on file"
+        advice, field, reason = "merge", "", (f'Duplicate contact: another {e["contact"]} record called from this number. '
+                                              "Merge the two in Autotask")
+    elif e["on_file_for"] and not e["main_of"]:
+        advice, field, reason = "dont", "", "Don't add: shared number already on other contacts"
+    elif e["also_called"]:
+        # Several people call from it and Autotask has it nowhere: a company line we don't know yet.
+        advice, field, reason = "company", "", (f'Unknown shared line: {e["also_called"]} also called from it, and it is on no '
+                                                "contact or company. Likely a company line: add it to the company, not a contact")
     elif e["main_of"]:
         advice, field, reason = "dont", "", "Don't add: company main number, it stays on the company so Ivy asks who's calling"
     elif e["access"]:
@@ -296,7 +302,7 @@ def advise(e):
                  f'caller ID shows "{e["cnam"].strip().title()}", not their name')
         advice, field, reason = "check", "", f"Check first: only one day of calls and {shown}, so nothing confirms it's theirs"
     # Which field it belongs in, whatever the advice.
-    if advice != "dont" and not e["main_of"]:
+    if advice in ("add", "check") and not e["main_of"]:
         field = ("mobilePhone" if lt == "mobile" else
                  "phone" if personal_id or e["caller_type"] == "BUSINESS" else "alternatePhone")
     line = LINE_LABELS.get(lt, lt or "Unknown")
