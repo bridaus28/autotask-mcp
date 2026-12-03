@@ -98,8 +98,8 @@
   <p class="iv-kpi-note" id="kpi-note">Green is better than a typical weekday (median of the prior 5), yellow within about 10%, red worse. Calls and transfers are volume, so they stay uncolored.</p>
 
   <section class="iv-card" id="phones">
-    <h2 class="iv-h">Phone numbers to add (<span data-draw="phones-count" data-source="pending_phones">—</span>)</h2>
-    <p class="iv-note">Callers identified by name and company from a number not on their contact. Approve writes the number to the field in "Add to", using your own Autotask access through StackJack, and never overwrites a number already there.</p>
+    <h2 class="iv-h">Phone numbers to add (<span data-draw="phones-count">—</span>)</h2>
+    <p class="iv-note">Callers identified by name and company from a number not on their contact. A number someone has since added to the contact drops off the list by itself. Approve writes the number to the field in "Add to", using your own Autotask access through StackJack, and never overwrites a number already there.</p>
     <div class="iv-tablewrap">
       <table class="iv-table" data-source="phones" data-row-key="key">
         <thead><tr>
@@ -221,16 +221,6 @@ dash.calc('week_avg', {
 
 function ivKey(r) { return String(r.phone) + '__' + String(r.contact_id); }
 
-dash.calc('pending_phones', {
-  title: 'Phone numbers waiting for review',
-  description: 'Numbers in the list with no saved decision.',
-  inputs: ['phones', 'decisions'],
-  fn: function (phones, decisions) {
-    var done = {};
-    (decisions || []).forEach(function (d) { done[d.id] = true; });
-    return phones.filter(function (r) { return !done[String(r.phone) + '__' + String(r.contact_id)]; }).length;
-  }
-});
 
 window.ivFmt = {
   n: function (v) { return v === null || v === undefined || v === '' ? '—' : d3.format(',')(Number(v)); },
@@ -297,9 +287,18 @@ dash.draw('day-shown', function (el) {
   el.textContent = r ? d3.utcFormat('%A, %b %-d')(new Date(r.date + 'T00:00:00Z')) : '—';
 });
 
+// Numbers found already on the contact when the page read it. They drop off the list.
+window.IV_ALREADY = {};
+function ivPendingRows() {
+  var p = dash.data('phones'), dec = dash.data('decisions');
+  if (p.status !== 'ok') return null;
+  var done = {};
+  (dec.status === 'ok' ? dec.data : []).forEach(function (d) { done[d.id] = true; });
+  return p.data.filter(function (r) { return !done[ivKey(r)] && !IV_ALREADY[ivKey(r)]; });
+}
 dash.draw('phones-count', function (el) {
-  var d = dash.data('pending_phones');
-  el.textContent = d.status === 'ok' ? ivFmt.n(d.data) : '—';
+  var rows = ivPendingRows();
+  el.textContent = rows ? ivFmt.n(rows.length) : '—';
 });
 
 // Stacked bars with a tooltip, sized from the element's width.
@@ -564,7 +563,7 @@ dash.draw('phones-body', function (tb) {
   if (p.status !== 'ok') return;
   var done = {};
   (dec.status === 'ok' ? dec.data : []).forEach(function (d) { done[d.id] = true; });
-  p.data.filter(function (r) { return !done[ivKey(r)]; })
+  p.data.filter(function (r) { return !done[ivKey(r)] && !IV_ALREADY[ivKey(r)]; })
     .sort(function (a, b) { return (IV_ORDER[a.advice] ?? 1) - (IV_ORDER[b.advice] ?? 1); })
     .forEach(function (r) {
       var tr = document.createElement('tr'); tr.setAttribute('data-key', r.key);
@@ -598,8 +597,9 @@ dash.draw('phones-body', function (tb) {
           if (/this number|1 digit off/.test(tdNow.textContent)) tdNow.className = 'iv-warn';
           var have = Object.keys(IV_FIELDS).filter(function (f) { return ivDigits(c[f]) === want; })[0];
           if (have) {
-            tdAdv.textContent = 'Already on the contact (' + IV_FIELDS[have] + '). Nothing to add: mark it done.';
-            tdAdv.className = 'iv-g'; sel.value = have; a.textContent = 'Mark done';
+            IV_ALREADY[ivKey(r)] = true;
+            tdAdv.closest('tr').hidden = true;
+            dash.draw('phones-count'); dash.draw('phones-empty');
           } else if (r.advice !== 'dont' && sel.value && ivDigits(c[sel.value])) {
             var taken = sel.value;
             var free = IV_FILL_ORDER.filter(function (f) { return !ivDigits(c[f]); })[0];
@@ -649,8 +649,8 @@ dash.draw('approved-empty', function (el) {
   el.textContent = d.status === 'ok' && d.data.length === 0 ? 'None approved in the last 7 days.' : '';
 });
 dash.draw('phones-empty', function (el) {
-  var d = dash.data('pending_phones');
   if (dash.data('phones').status === 'error') { el.textContent = 'The phone list did not load.'; return; }
-  el.textContent = d.status === 'ok' && Number(d.data) === 0 ? 'Nothing to review.' : '';
+  var rows = ivPendingRows();
+  el.textContent = rows && rows.length === 0 ? 'Nothing to review.' : '';
 });
 </script>
