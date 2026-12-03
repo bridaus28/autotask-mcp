@@ -124,6 +124,9 @@ def classify(d):
     except ValueError:
         lookup = {}
     phone_contacts = {str(c.get("id")) for c in lookup.get("contacts") or [] if c.get("id") is not None}
+    on_file = {str(c.get("id")): " ".join(x for x in [c.get("firstName"), c.get("lastName")] if x)
+               for c in lookup.get("contacts") or [] if c.get("id") is not None}
+    main_of = (lookup.get("company") or {}).get("name") if lookup.get("match_type") == "company_main_phone" else ""
     cid = str(dv.get("confirmed_contact_id") or "").strip()
     if not cid:
         ident = "unidentified"
@@ -143,6 +146,10 @@ def classify(d):
         "lookup_match": lookup.get("match_type") or "", "phone_contacts": phone_contacts,
         "title": an.get("call_summary_title") or "", "reason": dc.get("call_reason") or "",
         "ticket": dc.get("support_ticket_number") or "", "term": md.get("termination_reason") or "",
+        "line_type": dv.get("line_type") or "", "carrier": dv.get("line_type_carrier") or "",
+        "cnam": (dv.get("caller_name_lookup") or "").strip(), "caller_type": dv.get("caller_type_lookup") or "",
+        "last_name": (dv.get("confirmed_last_name") or "").strip(),
+        "on_file": on_file, "main_of": main_of or "",
     }
 
 
@@ -193,6 +200,44 @@ def read_closures():
         for day, counts in json.load(open(new, encoding="utf-8")).items():
             out[day] = {k: int(counts.get(k, 0)) for k in CLOSURE_KEYS}
     return out
+
+
+LINE_LABELS = {"mobile": "Mobile", "landline": "Landline", "fixedVoip": "Desk VoIP",
+               "nonFixedVoip": "VoIP", "tollFree": "Toll-free"}
+
+
+def advise(e):
+    """Add / check / don't add, the field to add it to, and one short reason.
+
+    Signals: Twilio line type and caller ID name (CNAM), Ivy's phone lookup at call time
+    (who else the number is on file for), and who else called from the number.
+    """
+    lt, cnam = e["line_type"], e["cnam"].upper()
+    last = e.get("last_name", "").upper()
+    personal_id = bool(last and len(last) > 2 and last in cnam)
+    same_name = bool(e["also_called"]) and all(
+        n.strip().lower() == e["contact"].strip().lower() for n in e["also_called"].split(","))
+    if lt == "tollFree":
+        advice, field, reason = "dont", "", "Toll-free trunk"
+    elif same_name and not (e["on_file_for"] and not e["main_of"]):
+        advice, field, reason = "check", "", "Duplicate contact record"
+    elif e["also_called"] or (e["on_file_for"] and not e["main_of"]):
+        advice, field, reason = "dont", "", "Shared number"
+    elif e["main_of"]:
+        advice, field, reason = "check", "", "Company main number"
+    elif lt == "mobile":
+        advice, field, reason = "add", "mobilePhone", "Mobile, one caller"
+    elif personal_id:
+        advice, field, reason = "add", "phone", "Caller ID is their name"
+    elif e["caller_type"] == "BUSINESS":
+        advice, field, reason = "check", "phone", "Business line, one caller so far"
+    else:
+        advice, field, reason = "check", "phone" if lt else "alternatePhone", "Line type unknown" if not lt else "One caller so far"
+    line = LINE_LABELS.get(lt, lt or "Unknown")
+    if e["carrier"]:
+        line += " \u00b7 " + e["carrier"].split(",")[0].split(" - ")[0].split("/")[0].strip()
+    return {"advice": advice, "suggested_field": field, "reason": reason, "line": line,
+            "caller_id": e["cnam"].title()}
 
 
 def main():
@@ -286,23 +331,30 @@ def main():
             "how": "name and company", "on_other_contacts": len(c["phone_contacts"]),
             "lookup_match": c["lookup_match"], "context": c["reason"] or c["title"], "conversation": c["id"],
         })
+        e.update({"line_type": c["line_type"], "carrier": c["carrier"], "cnam": c["cnam"],
+                  "caller_type": c["caller_type"], "last_name": c["last_name"], "lookup_match": c["lookup_match"],
+                  "on_file": c["on_file"], "main_of": c["main_of"]})
         e["calls"] += 1
         when = dt.datetime.fromtimestamp(c["start"], PT).strftime("%Y-%m-%d %H:%M")
         e["first"] = e["first"] or when
         e["last"] = when
         e["conversation"] = c["id"]
         e["on_other_contacts"] = max(e["on_other_contacts"], len(c["phone_contacts"]))
-    people_per_phone = defaultdict(set)
+    people_per_phone = defaultdict(dict)
     for c in calls:
         if c["contact_id"] and c["phone"]:
-            people_per_phone[c["phone"]].add(c["contact_id"])
+            people_per_phone[c["phone"]][c["contact_id"]] = c["name"] or ("Contact " + c["contact_id"])
     phones = []
     for e in cand.values():
-        others = len(people_per_phone[e["phone"]] - {e["contact_id"]})
-        e["shared"] = bool(others or e["on_other_contacts"])
-        e["shared_note"] = ("Also used by " + str(others) + " other caller(s)" if others else
-                            ("Already on another contact" if e["on_other_contacts"] else ""))
+        others = {k: v for k, v in people_per_phone[e["phone"]].items() if k != e["contact_id"]}
+        e["also_called"] = ", ".join(sorted(others.values()))
+        names = [v for k, v in e.pop("on_file").items() if k != e["contact_id"]]
+        e["on_file_for"] = ("Main number: " + e["main_of"]) if e["main_of"] else (
+            ", ".join(names[:3]) + (f" +{len(names) - 3} more" if len(names) > 3 else ""))
         del e["on_other_contacts"]
+        e.update(advise(e))
+        for k in ("last_name", "main_of"):
+            del e[k]
         phones.append(e)
     phones.sort(key=lambda e: e["last"], reverse=True)
 
