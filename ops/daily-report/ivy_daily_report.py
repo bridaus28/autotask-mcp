@@ -202,6 +202,10 @@ def read_closures():
     return out
 
 
+ACCESS_RE = re.compile(r"pass ?word|passcode|reset|mfa|2fa|two.factor|multi.factor|authenticat|"
+                       r"verification code|locked out|lock(ed)? (me )?out|log ?in|sign.?in|"
+                       r"account access|can.?t access|unlock", re.I)
+
 LINE_LABELS = {"mobile": "Mobile", "landline": "Landline", "fixedVoip": "Desk VoIP",
                "nonFixedVoip": "VoIP", "tollFree": "Toll-free"}
 
@@ -210,7 +214,13 @@ def advise(e):
     """Add / check / don't add, the field to add it to, and one short reason.
 
     Signals: Twilio line type and caller ID name (CNAM), Ivy's phone lookup at call time
-    (who else the number is on file for), and who else called from the number.
+    (who else the number is on file for), who else called from the number, how many days
+    it called, and whether any call was about access.
+
+    A number on a contact is something staff may later trust (a callback before a reset),
+    so "add" needs evidence that does not come from the caller's own words: the carrier's
+    caller ID name matches, or the number called on 2+ days. Access calls (passwords, MFA,
+    sign-in, locked out) are what an impersonator would call about, so they are never "add".
     """
     lt, cnam = e["line_type"], e["cnam"].upper()
     last = e.get("last_name", "").upper()
@@ -225,14 +235,18 @@ def advise(e):
         advice, field, reason = "dont", "", "Shared number"
     elif e["main_of"]:
         advice, field, reason = "check", "", "Company main number"
-    elif lt == "mobile":
-        advice, field, reason = "add", "mobilePhone", "Mobile, one caller"
+    elif e["access"]:
+        advice, field, reason = "check", "", "Access call: verify first"
     elif personal_id:
-        advice, field, reason = "add", "phone", "Caller ID is their name"
-    elif e["caller_type"] == "BUSINESS":
-        advice, field, reason = "check", "phone", "Business line, one caller so far"
+        advice, field, reason = "add", "", "Caller ID is their name"
+    elif e["days"] >= 2:
+        advice, field, reason = "add", "", f'Called on {e["days"]} days'
     else:
-        advice, field, reason = "check", "phone" if lt else "alternatePhone", "Line type unknown" if not lt else "One caller so far"
+        advice, field, reason = "check", "", "One day, caller ID not their name"
+    # Which field it belongs in, whatever the advice.
+    if advice != "dont" and reason != "Company main number":
+        field = ("mobilePhone" if lt == "mobile" else
+                 "phone" if personal_id or e["caller_type"] == "BUSINESS" else "alternatePhone")
     line = LINE_LABELS.get(lt, lt or "Unknown")
     if e["carrier"]:
         line += " \u00b7 " + e["carrier"].split(",")[0].split(" - ")[0].split("/")[0].strip()
@@ -330,11 +344,14 @@ def main():
             "contact": c["name"], "calls": 0, "first": None, "last": None,
             "how": "name and company", "on_other_contacts": len(c["phone_contacts"]),
             "lookup_match": c["lookup_match"], "context": c["reason"] or c["title"], "conversation": c["id"],
+            "day_set": set(), "access": False,
         })
         e.update({"line_type": c["line_type"], "carrier": c["carrier"], "cnam": c["cnam"],
                   "caller_type": c["caller_type"], "last_name": c["last_name"], "lookup_match": c["lookup_match"],
                   "on_file": c["on_file"], "main_of": c["main_of"]})
         e["calls"] += 1
+        e["day_set"].add(pt_day(c["start"]))
+        e["access"] = e["access"] or bool(ACCESS_RE.search(f'{c["reason"]} {c["title"]}'))
         when = dt.datetime.fromtimestamp(c["start"], PT).strftime("%Y-%m-%d %H:%M")
         e["first"] = e["first"] or when
         e["last"] = when
@@ -352,6 +369,7 @@ def main():
         e["on_file_for"] = ("Main number: " + e["main_of"]) if e["main_of"] else (
             ", ".join(names[:3]) + (f" +{len(names) - 3} more" if len(names) > 3 else ""))
         del e["on_other_contacts"]
+        e["days"] = len(e.pop("day_set"))
         e.update(advise(e))
         for k in ("last_name", "main_of"):
             del e[k]
