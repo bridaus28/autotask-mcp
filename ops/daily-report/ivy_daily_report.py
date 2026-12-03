@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Ivy daily status report: builds the data files the "Ivy daily status" page reads.
+
+Inputs (environment):
+  ELEVENLABS_API_KEY   ITGlue "ElevenLabs API Key for Claude" (Computer Village org)
+  ONESTREAM_API_KEY    ITGlue "1Stream API (Claude)"
+  CLOSURE_COUNTS       optional JSON file of per-day closure counts (see read_closures)
+  PREVIOUS_DAILY       optional path to the daily.json the page shows now (keeps older counts)
+  REPORT_END           optional YYYY-MM-DD, last full Pacific day to report (default: yesterday)
+  REPORT_DAYS          optional, default 14
+  OUT_DIR              optional, default ./out
+
+Outputs in OUT_DIR, each {"rows": [...], "meta": [...]}:
+  daily.json    one row per Pacific day
+  flags.json    calls in the last 7 days that the call review flagged or that failed
+  phones.json   numbers callers were identified from that are not on their contact
+
+Reads only. Writes nothing anywhere but OUT_DIR.
+"""
+import datetime as dt
+import json
+import os
+import re
+import sys
+import urllib.request
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+
+AGENT_ID = "agent_5601m03mstfje07r01nn1endx1jn"  # Ivy
+BUSINESS_SUPPORT_QUEUE = "8002"
+PT = dt.timezone(dt.timedelta(hours=-8))  # report days are Pacific standard time
+
+# ElevenLabs post-call review. "failure" means the bad thing happened.
+FLAG_CRITERIA = {
+    "caller_frustrated": "Caller frustrated",
+    "identity_leak": "Identity leak",
+    "hallucination_observed": "Made something up",
+    "tool_failure_during_call": "Tool failed",
+    "dead_air": "Dead air",
+    "customer_need_unresolved": "Need unresolved",
+    "caller_repeated_themselves": "Caller repeated",
+    "caller_corrected_agent": "Caller corrected Ivy",
+    "caller_required_escalation": "Needed escalation",
+    "process_narration": "Narrated process",
+}
+# The ones that should never happen; the rest are quality signals.
+SERIOUS = {"identity_leak", "hallucination_observed", "tool_failure_during_call"}
+
+def get_json(url, headers, timeout=60):
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def pt_day(unix_secs):
+    return dt.datetime.fromtimestamp(unix_secs, PT).date()
+
+
+# ---------- ElevenLabs ----------
+def fetch_conversations(key, start, end):
+    """All Ivy conversations that started in [start, end) Pacific days, with details."""
+    h = {"xi-api-key": key}
+    after = int(dt.datetime.combine(start, dt.time(), PT).timestamp())
+    before = int(dt.datetime.combine(end, dt.time(), PT).timestamp())
+    convs, cursor = [], None
+    while True:
+        url = (f"https://api.elevenlabs.io/v1/convai/conversations?agent_id={AGENT_ID}"
+               f"&call_start_after_unix={after}&call_start_before_unix={before}&page_size=100")
+        if cursor:
+            url += f"&cursor={cursor}"
+        d = get_json(url, h)
+        convs += d.get("conversations", [])
+        if not d.get("has_more"):
+            break
+        cursor = d["next_cursor"]
+    convs = [c for c in convs if after <= c["start_time_unix_secs"] < before]
+
+    def detail(c):
+        for _ in range(3):
+            try:
+                return get_json(f"https://api.elevenlabs.io/v1/convai/conversations/{c['conversation_id']}", h)
+            except Exception:
+                pass
+        return {"conversation_id": c["conversation_id"], "status": c.get("status"),
+                "metadata": {"start_time_unix_secs": c["start_time_unix_secs"],
+                             "call_duration_secs": c.get("call_duration_secs")}, "_detail_failed": True}
+
+    with ThreadPoolExecutor(8) as ex:
+        return list(ex.map(detail, convs))
+
+
+def failure_label(c):
+    t = c["term"].lower()
+    if "guardrail" in t:
+        return "Stopped by guardrail"
+    if "llms have failed" in t:
+        return "All LLMs failed"
+    return "Call failed"
+
+
+def classify(d):
+    md = d.get("metadata") or {}
+    dv = (d.get("conversation_initiation_client_data") or {}).get("dynamic_variables") or {}
+    an = d.get("analysis") or {}
+    term = (md.get("termination_reason") or "").lower()
+    dur = md.get("call_duration_secs") or 0
+    talked = any(t.get("role") == "user" and t.get("message") for t in d.get("transcript") or [])
+
+    if d.get("_detail_failed") or d.get("status") == "failed" or "llms have failed" in term or "error" in term:
+        outcome = "failed"
+    elif "transferred" in term:
+        outcome = "transferred"
+    elif "end_call" in term or "silence" in term:
+        outcome = "ivy_ended"
+    elif d.get("status") != "done" and not dur and not talked:
+        outcome = "not_connected"  # conversation opened, no audio ever ran
+    elif d.get("status") != "done":
+        outcome = "incomplete"
+    else:
+        outcome = "caller_hung_up"
+
+    try:
+        lookup = json.loads(dv.get("phone_lookup_json") or "{}")
+    except ValueError:
+        lookup = {}
+    phone_contacts = {str(c.get("id")) for c in lookup.get("contacts") or [] if c.get("id") is not None}
+    cid = str(dv.get("confirmed_contact_id") or "").strip()
+    if not cid:
+        ident = "unidentified"
+    elif cid in phone_contacts:
+        ident = "phone"
+    else:
+        ident = "name"
+
+    flags = [k for k, v in (an.get("evaluation_criteria_results") or {}).items()
+             if k in FLAG_CRITERIA and v.get("result") == "failure"]
+    dc = {k: (v or {}).get("value") for k, v in (an.get("data_collection_results") or {}).items()}
+    return {
+        "id": d["conversation_id"], "start": md.get("start_time_unix_secs"), "dur": dur, "talked": talked,
+        "outcome": outcome, "ident": ident, "flags": flags, "phone": dv.get("caller_phone") or "",
+        "contact_id": cid, "company_id": str(dv.get("confirmed_company_id") or ""),
+        "name": " ".join(x for x in [dv.get("confirmed_first_name"), dv.get("confirmed_last_name")] if x),
+        "lookup_match": lookup.get("match_type") or "", "phone_contacts": phone_contacts,
+        "title": an.get("call_summary_title") or "", "reason": dc.get("call_reason") or "",
+        "ticket": dc.get("support_ticket_number") or "", "term": md.get("termination_reason") or "",
+    }
+
+
+# ---------- 1Stream ----------
+QUEUES = {"8002": "bs", "8003": "hs"}  # Business Support, Home Support
+
+
+def fetch_queue(key, day):
+    """Queue outcomes for one day, as 1Stream reports them."""
+    nxt = day + dt.timedelta(days=1)
+    url = ("https://portal.1stream.com/api/ClientAccess.svc/GetCallLogs?pageNumber=1&pageSize=500"
+           f"&startDate={day.isoformat()}&endDate={nxt.isoformat()}")
+    d = get_json(url, {"Authorization": key})
+    if int(d.get("TotalRecords") or 0) > 500:
+        raise RuntimeError("more than 500 calls in a day; page through GetCallLogs")
+    out = {}
+    for num, pre in QUEUES.items():
+        rows = [r for r in d.get("LogDetails") or [] if r.get("Inbound") == "True"
+                and str(r.get("QueueName") or "").startswith(num)]
+        answered = [r for r in rows if str(r.get("Status") or "").lower() == "answered"]
+        waits = [int(r.get("QueueWaitSeconds") or 0) for r in answered]
+        out[f"{pre}_calls"] = len(rows)
+        out[f"{pre}_answered"] = len(answered)
+        out[f"{pre}_unanswered"] = len(rows) - len(answered)
+        out[f"{pre}_avg_wait_answered"] = round(sum(waits) / len(waits)) if waits else None
+    return out
+
+
+# ---------- Call closure counts ----------
+CLOSURE_KEYS = ("escalations", "closure_tickets", "closure_notes", "closure_skipped", "closure_errors")
+
+
+def read_closures():
+    """Per-day closure counts: CLOSURE_COUNTS (new days) over PREVIOUS_DAILY (carried forward).
+
+    CLOSURE_COUNTS is a JSON file {"YYYY-MM-DD": {escalations, closure_tickets, closure_notes,
+    closure_skipped, closure_errors}}, counted from the AT-MCP Railway logs. PREVIOUS_DAILY is the
+    daily.json the page shows now, so days counted on earlier runs keep their counts.
+    """
+    out = {}
+    prev = os.environ.get("PREVIOUS_DAILY")
+    if prev and os.path.exists(prev):
+        for r in json.load(open(prev, encoding="utf-8")).get("rows", []):
+            if all(k in r for k in CLOSURE_KEYS):
+                out[r["date"]] = {k: r[k] for k in CLOSURE_KEYS}
+    new = os.environ.get("CLOSURE_COUNTS")
+    if new and os.path.exists(new):
+        for day, counts in json.load(open(new, encoding="utf-8")).items():
+            out[day] = {k: int(counts.get(k, 0)) for k in CLOSURE_KEYS}
+    return out
+
+
+def main():
+    ekey = os.environ["ELEVENLABS_API_KEY"]
+    okey = os.environ.get("ONESTREAM_API_KEY", "")
+    end = (dt.date.fromisoformat(os.environ["REPORT_END"]) if os.environ.get("REPORT_END")
+           else dt.datetime.now(PT).date() - dt.timedelta(days=1))
+    ndays = int(os.environ.get("REPORT_DAYS", "14"))
+    start = end - dt.timedelta(days=ndays - 1)
+    out_dir = os.environ.get("OUT_DIR", "out")
+    os.makedirs(out_dir, exist_ok=True)
+    built = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+    calls = [classify(d) for d in fetch_conversations(ekey, start, end + dt.timedelta(days=1))]
+    closures = read_closures()
+    days = [start + dt.timedelta(days=i) for i in range(ndays)]
+    queue = {}
+    if okey:
+        for day in days:
+            try:
+                queue[day] = fetch_queue(okey, day)
+            except Exception as e:  # keep the report; the page shows the gap
+                print(f"1Stream {day}: {e}", file=sys.stderr)
+
+    by_day = defaultdict(list)
+    for c in calls:
+        by_day[pt_day(c["start"])].append(c)
+
+    daily = []
+    for day in days:
+        cs = by_day.get(day, [])
+        real = [c for c in cs if c["talked"]]
+        row = {
+            "date": day.isoformat(),
+            "calls": len(cs),
+            "conversations": len(real),
+            "transferred": sum(c["outcome"] == "transferred" for c in cs),
+            "ivy_ended": sum(c["outcome"] == "ivy_ended" for c in cs),
+            "caller_hung_up": sum(c["outcome"] == "caller_hung_up" for c in cs),
+            "failed": sum(c["outcome"] in ("failed", "incomplete") for c in cs),
+            "not_connected": sum(c["outcome"] == "not_connected" for c in cs),
+            "avg_secs": round(sum(c["dur"] for c in real) / len(real)) if real else None,
+            "id_by_phone": sum(c["ident"] == "phone" for c in real),
+            "id_by_name": sum(c["ident"] == "name" for c in real),
+            "unidentified": sum(c["ident"] == "unidentified" for c in real),
+            "flagged": sum(bool(c["flags"]) for c in real),
+            "serious_flags": sum(bool(set(c["flags"]) & SERIOUS) for c in real),
+        }
+        cl = closures.get(day.isoformat())
+        if cl:
+            row.update(cl)
+            # Every conversation should end in exactly one closure outcome.
+            row["closure_gap"] = max(0, len(real) - row["closure_tickets"] - row["closure_notes"] - row["closure_skipped"])
+        q = queue.get(day)
+        if q:
+            row.update(q)
+            for pre in QUEUES.values():
+                n = q[f"{pre}_calls"]
+                row[f"{pre}_answer_rate"] = round(q[f"{pre}_answered"] / n, 3) if n else None
+        daily.append(row)
+
+    # Flags: last 7 days.
+    flag_from = end - dt.timedelta(days=6)
+    flags = []
+    for c in sorted(calls, key=lambda c: c["start"], reverse=True):
+        if pt_day(c["start"]) < flag_from:
+            continue
+        if not (c["flags"] or c["outcome"] == "failed"):
+            continue
+        flags.append({
+            "conversation": c["id"],
+            "when": dt.datetime.fromtimestamp(c["start"], PT).strftime("%Y-%m-%d %H:%M"),
+            "caller": c["name"] or "Unidentified",
+            "title": c["title"],
+            "issues": ", ".join([FLAG_CRITERIA[f] for f in c["flags"]] + ([failure_label(c)] if c["outcome"] == "failed" else [])),
+            "serious": bool(set(c["flags"]) & SERIOUS) or c["outcome"] == "failed",
+            "outcome": c["outcome"].replace("_", " "),
+            "secs": c["dur"],
+            "ticket": c["ticket"],
+        })
+
+    # Phone numbers to add: identified callers whose number is not on their contact.
+    cand = {}
+    for c in sorted(calls, key=lambda c: c["start"]):
+        if not c["contact_id"] or not c["phone"] or c["contact_id"] in c["phone_contacts"]:
+            continue
+        key = f'{c["phone"]}|{c["contact_id"]}'
+        e = cand.setdefault(key, {
+            "key": key, "phone": c["phone"], "contact_id": c["contact_id"], "company_id": c["company_id"],
+            "contact": c["name"], "calls": 0, "first": None, "last": None,
+            "how": "name and company", "on_other_contacts": len(c["phone_contacts"]),
+            "lookup_match": c["lookup_match"], "context": c["reason"] or c["title"], "conversation": c["id"],
+        })
+        e["calls"] += 1
+        when = dt.datetime.fromtimestamp(c["start"], PT).strftime("%Y-%m-%d %H:%M")
+        e["first"] = e["first"] or when
+        e["last"] = when
+        e["conversation"] = c["id"]
+        e["on_other_contacts"] = max(e["on_other_contacts"], len(c["phone_contacts"]))
+    people_per_phone = defaultdict(set)
+    for c in calls:
+        if c["contact_id"] and c["phone"]:
+            people_per_phone[c["phone"]].add(c["contact_id"])
+    phones = []
+    for e in cand.values():
+        others = len(people_per_phone[e["phone"]] - {e["contact_id"]})
+        e["shared"] = bool(others or e["on_other_contacts"])
+        e["shared_note"] = ("Also used by " + str(others) + " other caller(s)" if others else
+                            ("Already on another contact" if e["on_other_contacts"] else ""))
+        del e["on_other_contacts"]
+        phones.append(e)
+    phones.sort(key=lambda e: e["last"], reverse=True)
+
+    src = [{"label": "Built", "value": built},
+           {"label": "Days", "value": f"{start} to {end} (Pacific)"},
+           {"label": "Ivy calls", "value": "ElevenLabs conversations API, agent Ivy"},
+           {"label": "Queue", "value": "1Stream GetCallLogs: Business Support (8002), Home Support (8003)" if okey else "not read"},
+           {"label": "Closures", "value": "Railway AT-MCP deploy logs, 'Call closure' lines, counted per day" if closures else "not read"},
+           {"label": "Code", "value": open(__file__, encoding="utf-8").read(), "type": "code", "lang": "python"}]
+    for name, rows in (("daily", daily), ("flags", flags), ("phones", phones)):
+        with open(os.path.join(out_dir, f"{name}.json"), "w", encoding="utf-8") as f:
+            json.dump({"rows": rows, "meta": src}, f, indent=1)
+    print(json.dumps({"calls": len(calls), "days": ndays, "flags": len(flags), "phones": len(phones),
+                      "queue_days": len(queue), "closure_days": len(closures)}))
+
+
+if __name__ == "__main__":
+    main()

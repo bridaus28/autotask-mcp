@@ -1,0 +1,416 @@
+<meta name="dash-one-writer">
+<meta name="dash-form" content="dashboard">
+<style>
+.iv { display: grid; gap: var(--cds-gap-xl); font-family: var(--font-anthropic-sans); color: var(--color-fg); }
+.iv-title { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); margin: 0; }
+.iv-lede { margin: var(--cds-gap-xs) 0 0; color: var(--color-fg-muted); font-size: var(--cds-font-size-body); }
+.iv-lede b { color: var(--color-fg); font-weight: var(--cds-font-weight-medium); }
+.iv-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--cds-gap-md); }
+.iv-card { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); min-width: 0; }
+.iv-kpi-label { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+.iv-kpi-value { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); font-variant-numeric: tabular-nums; margin-top: var(--cds-gap-xs); }
+.iv-kpi-sub { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); margin-top: var(--cds-gap-xs); font-variant-numeric: tabular-nums; }
+.iv-h { font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); margin: 0 0 var(--cds-gap-xs); }
+.iv-note { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); margin: 0 0 var(--cds-gap-md); }
+.iv-chart { position: relative; min-height: 220px; }
+.iv-legend { display: flex; flex-wrap: wrap; gap: var(--cds-gap-md); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); margin-top: var(--cds-gap-sm); }
+.iv-legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; background: var(--sw); }
+.iv-tip { position: absolute; pointer-events: none; background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover); border-radius: var(--cds-radius); padding: var(--cds-pad-sm); font-size: var(--cds-font-size-caption); white-space: nowrap; z-index: 2; }
+.iv-tip div { color: var(--cds-text-secondary); font-variant-numeric: tabular-nums; }
+.iv-chart svg text { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); }
+.iv-chart .domain, .iv-chart .tick line { stroke: var(--cds-chart-axis); }
+.iv-grid line { stroke: var(--cds-chart-grid); }
+.iv-grid .domain { display: none; }
+.iv-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: var(--cds-gap-md); }
+.iv-tablewrap { overflow-x: auto; }
+.iv-table { width: 100%; border-collapse: collapse; font-size: var(--cds-font-size-caption); font-variant-numeric: tabular-nums; }
+.iv-table th { text-align: left; font-weight: var(--cds-font-weight-medium); color: var(--color-fg-muted); padding: var(--cds-pad-xs) var(--cds-pad-sm); border-bottom: 1px solid var(--color-border-line); white-space: nowrap; }
+.iv-table td { padding: var(--cds-pad-xs) var(--cds-pad-sm); border-bottom: 1px solid var(--color-border-line); vertical-align: top; }
+.iv-table td.num, .iv-table th.num { text-align: right; }
+.iv-bad { color: var(--color-bad); }
+.iv-warn { color: var(--color-warn); }
+.iv-ok { color: var(--color-ok); }
+.iv-mono { font-family: ui-monospace, monospace; font-size: 11px; color: var(--color-fg-muted); }
+.iv-btn { font: inherit; font-size: var(--cds-font-size-caption); border: 1px solid var(--color-border-line); background: var(--color-bg); color: var(--color-fg); border-radius: var(--cds-radius); padding: 4px 10px; cursor: pointer; margin-right: 6px; }
+.iv-btn:disabled { opacity: .5; cursor: default; }
+.iv-btn-primary { border-color: var(--color-ok); }
+.iv-msg { font-size: var(--cds-font-size-caption); margin: var(--cds-gap-sm) 0 0; }
+.iv-empty { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+</style>
+
+<div class="iv">
+  <header id="top">
+    <h1 class="iv-title">Ivy daily status</h1>
+    <p class="iv-lede" id="lede">
+      <span data-draw="lede-day">—</span>: Ivy took <b data-draw="lede-calls" data-source="daily" data-field="calls" data-row="13">—</b> calls and transferred <b data-draw="lede-xfer" data-source="daily" data-field="transferred" data-row="13">—</b>. Business Support answered <b data-draw="lede-bsa" data-source="daily" data-field="bs_answered" data-row="13">—</b> of <b data-draw="lede-bsc" data-source="daily" data-field="bs_calls" data-row="13">—</b> queue calls, and <b data-draw="lede-phones" data-source="pending_phones">—</b> phone numbers are waiting for review.
+    </p>
+  </header>
+
+  <section class="iv-kpis" id="kpis" aria-label="Yesterday at a glance">
+    <div class="iv-card" id="kpi-calls">
+      <div class="iv-kpi-label">Calls, last day shown</div>
+      <div class="iv-kpi-value dash-skeleton" data-draw="k-calls" data-source="daily" data-field="calls" data-row="13">—</div>
+      <div class="iv-kpi-sub">Prior 5 weekdays avg <span data-draw="k-calls-avg" data-source="week_avg" data-field="calls" data-row="0">—</span></div>
+    </div>
+    <div class="iv-card" id="kpi-xfer">
+      <div class="iv-kpi-label">Transferred</div>
+      <div class="iv-kpi-value dash-skeleton" data-draw="k-xfer" data-source="daily" data-field="transferred" data-row="13">—</div>
+      <div class="iv-kpi-sub">Prior 5 weekdays avg <span data-draw="k-xfer-avg" data-source="week_avg" data-field="transferred" data-row="0">—</span></div>
+    </div>
+    <div class="iv-card" id="kpi-bs">
+      <div class="iv-kpi-label">Business Support answered</div>
+      <div class="iv-kpi-value dash-skeleton" data-draw="k-bs" data-source="daily" data-field="bs_answer_rate" data-row="13">—</div>
+      <div class="iv-kpi-sub">Prior 5 weekdays avg <span data-draw="k-bs-avg" data-source="week_avg" data-field="bs_answer_rate" data-row="0">—</span></div>
+    </div>
+    <div class="iv-card" id="kpi-len">
+      <div class="iv-kpi-label">Avg call length</div>
+      <div class="iv-kpi-value dash-skeleton" data-draw="k-len" data-source="daily" data-field="avg_secs" data-row="13">—</div>
+      <div class="iv-kpi-sub">Prior 5 weekdays avg <span data-draw="k-len-avg" data-source="week_avg" data-field="avg_secs" data-row="0">—</span></div>
+    </div>
+    <div class="iv-card" id="kpi-esc">
+      <div class="iv-kpi-label">Raised to High (repeat calls)</div>
+      <div class="iv-kpi-value dash-skeleton" data-draw="k-esc" data-source="daily" data-field="escalations" data-row="13">—</div>
+      <div class="iv-kpi-sub">Prior 5 weekdays avg <span data-draw="k-esc-avg" data-source="week_avg" data-field="escalations" data-row="0">—</span></div>
+    </div>
+    <div class="iv-card" id="kpi-flag">
+      <div class="iv-kpi-label">Calls flagged by review</div>
+      <div class="iv-kpi-value dash-skeleton" data-draw="k-flag" data-source="daily" data-field="flagged" data-row="13">—</div>
+      <div class="iv-kpi-sub">serious <span data-draw="k-serious" data-source="daily" data-field="serious_flags" data-row="13">—</span></div>
+    </div>
+  </section>
+
+  <section class="iv-card" id="phones">
+    <h2 class="iv-h">Phone numbers to add</h2>
+    <p class="iv-note">Callers Ivy identified by name and company, calling from a number that isn't on their contact. Approve adds the number to the contact's first empty phone field (Phone, Mobile, Alternate), using your own Autotask access through StackJack. It never overwrites a number. A shared number (used by more than one person, or already on another contact) usually belongs on nobody's contact.</p>
+    <div class="iv-tablewrap">
+      <table class="iv-table" data-source="phones" data-row-key="key">
+        <thead><tr>
+          <th data-field="phone">Number</th><th data-field="contact">Contact</th><th data-field="context">Last call about</th>
+          <th class="num" data-field="calls">Calls</th><th data-field="last">Last call</th><th data-field="shared_note">Check</th><th>Decision</th>
+        </tr></thead>
+        <tbody data-draw="phones-body"></tbody>
+      </table>
+    </div>
+    <p class="iv-empty" data-draw="phones-empty">—</p>
+    <p class="iv-msg iv-ok" id="msg-added" hidden>Number added to the contact.</p>
+    <p class="iv-msg iv-ok" id="msg-already" hidden>That number is already on the contact. Marked done.</p>
+    <p class="iv-msg iv-ok" id="msg-rejected" hidden>Rejected. It won't be proposed again.</p>
+    <p class="iv-msg iv-warn" id="msg-full" hidden>All three phone fields on that contact are full. Nothing was changed; edit the contact in Autotask if this number should replace one.</p>
+    <p class="iv-bad iv-msg" id="msg-mcp" hidden>Couldn't reach Autotask through StackJack. Nothing was changed. Check that StackJack is connected and allowed for this page.</p>
+    <p class="iv-bad iv-msg" id="msg-save" hidden>The decision wasn't saved. Recording decisions needs edit access to this page.</p>
+  </section>
+
+  <section class="iv-card" id="calls-chart">
+    <h2 class="iv-h">Calls per day, by how they ended</h2>
+    <p class="iv-note">Last 14 days, Pacific time. "Didn't connect" means the conversation opened but no audio ever ran.</p>
+    <div class="iv-chart" data-draw="chart-calls" data-source="daily" role="img" aria-label="Stacked bars of Ivy calls per day by outcome over the last 14 days"></div>
+    <div class="iv-legend">
+      <span style="--sw: var(--iv-c0)">Transferred</span><span style="--sw: var(--iv-c1)">Ivy ended</span><span style="--sw: var(--iv-c2)">Caller hung up</span><span style="--sw: var(--cds-chart-status-critical)">Failed or didn't connect</span>
+    </div>
+  </section>
+
+  <div class="iv-two">
+    <section class="iv-card" id="queue-chart">
+      <h2 class="iv-h">Business Support queue</h2>
+      <p class="iv-note">Calls into queue 8002 from Ivy transfers and direct dials, as 1Stream reports them.</p>
+      <div class="iv-chart" data-draw="chart-queue" data-source="daily" role="img" aria-label="Stacked bars of Business Support queue calls answered and unanswered per day"></div>
+      <div class="iv-legend"><span style="--sw: var(--iv-c0)">Answered</span><span style="--sw: var(--cds-chart-status-critical)">Unanswered</span></div>
+    </section>
+    <section class="iv-card" id="ident-chart">
+      <h2 class="iv-h">How callers were identified</h2>
+      <p class="iv-note">Calls where the caller spoke. "By name" means the number wasn't on their contact; those feed the list above.</p>
+      <div class="iv-chart" data-draw="chart-ident" data-source="daily" role="img" aria-label="Stacked bars of callers identified by phone, by name, or not identified per day"></div>
+      <div class="iv-legend"><span style="--sw: var(--iv-c0)">By phone</span><span style="--sw: var(--iv-c1)">By name and company</span><span style="--sw: var(--cds-chart-muted)">Not identified</span></div>
+    </section>
+  </div>
+
+  <section class="iv-card" id="flags">
+    <h2 class="iv-h">Calls flagged in the last 7 days</h2>
+    <p class="iv-note">From ElevenLabs' review of each call. Identity leak, made something up, tool failed and failed calls are serious; the rest are quality signals. Open a call in ElevenLabs by its conversation ID.</p>
+    <div class="iv-tablewrap">
+      <table class="iv-table" data-source="flags" data-row-key="conversation">
+        <thead><tr>
+          <th data-field="when">When</th><th data-field="caller">Caller</th><th data-field="title">Call</th><th data-field="issues">Flagged for</th>
+          <th data-field="outcome">Ended</th><th data-field="ticket">Ticket</th><th data-field="conversation">Conversation</th>
+        </tr></thead>
+        <tbody data-draw="flags-body"></tbody>
+      </table>
+    </div>
+    <p class="iv-empty" data-draw="flags-empty">—</p>
+  </section>
+
+  <section class="iv-card" id="health">
+    <h2 class="iv-h">Health checks by day</h2>
+    <p class="iv-note">Every call where the caller spoke should end in one closure record (a ticket, a note on a ticket, or a deliberate skip). "Missing closures" counts calls without one; anything above zero means the closure webhook needs a look.</p>
+    <div class="iv-tablewrap">
+      <table class="iv-table" data-source="daily" data-row-key="date">
+        <thead><tr>
+          <th data-field="date">Day</th><th class="num" data-field="conversations">Spoke</th><th class="num" data-field="closure_tickets">Tickets</th>
+          <th class="num" data-field="closure_notes">Notes</th><th class="num" data-field="closure_skipped">Skipped</th><th class="num" data-field="closure_gap">Missing closures</th>
+          <th class="num" data-field="closure_errors">Closure errors</th><th class="num" data-field="failed">Failed</th><th class="num" data-field="not_connected">Didn't connect</th>
+          <th class="num" data-field="bs_avg_wait_answered">Avg queue wait</th>
+        </tr></thead>
+        <tbody data-draw="health-body"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<script>
+(function () {
+  var root = document.querySelector('.iv');
+  if (root) {
+    root.style.setProperty('--iv-c0', dash.colors[0]);
+    root.style.setProperty('--iv-c1', dash.colors[1]);
+    root.style.setProperty('--iv-c2', dash.colors[2]);
+  }
+})();
+
+dash.calc('week_avg', {
+  title: 'Previous 5 weekdays average',
+  description: 'Average of the 5 weekdays (Mon-Fri) before the last day shown, so weekends do not pull it down.',
+  inputs: ['daily'],
+  fn: function (daily) {
+    var prior = daily.slice(0, -1).filter(function (r) { var g = new Date(r.date + 'T00:00:00Z').getUTCDay(); return g !== 0 && g !== 6; }).slice(-5);
+    function avg(f, digits) {
+      var v = prior.map(function (r) { return r[f]; }).filter(function (x) { return x !== null && x !== undefined && x !== ''; }).map(Number);
+      if (!v.length) return null;
+      var m = v.reduce(function (a, b) { return a + b; }, 0) / v.length;
+      var p = Math.pow(10, digits || 0);
+      return Math.round(m * p) / p;
+    }
+    return [{ calls: avg('calls'), transferred: avg('transferred'), bs_answer_rate: avg('bs_answer_rate', 3), avg_secs: avg('avg_secs'), escalations: avg('escalations', 1) }];
+  }
+});
+
+function ivKey(r) { return String(r.phone) + '__' + String(r.contact_id); }
+
+dash.calc('pending_phones', {
+  title: 'Phone numbers waiting for review',
+  description: 'Numbers in the list with no saved decision.',
+  inputs: ['phones', 'decisions'],
+  fn: function (phones, decisions) {
+    var done = {};
+    (decisions || []).forEach(function (d) { done[d.id] = true; });
+    return phones.filter(function (r) { return !done[String(r.phone) + '__' + String(r.contact_id)]; }).length;
+  }
+});
+
+window.ivFmt = {
+  n: function (v) { return v === null || v === undefined || v === '' ? '—' : d3.format(',')(Number(v)); },
+  pct: function (v) { return v === null || v === undefined || v === '' ? '—' : d3.format('.0%')(Number(v)); },
+  secs: function (v) { if (v === null || v === undefined || v === '') return '—'; v = Number(v); return Math.floor(v / 60) + ':' + String(Math.round(v % 60)).padStart(2, '0'); },
+  day: function (s) { return d3.utcFormat('%a %-m/%-d')(new Date(s + 'T00:00:00Z')); },
+  phone: function (p) { var d = String(p).replace(/\D/g, ''); if (d.length === 11 && d[0] === '1') d = d.slice(1); return d.length === 10 ? d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6) : String(p); }
+};
+
+function ivRow(id, i) { var d = dash.data(id); return d.status === 'ok' && d.data.length ? d.data[i === undefined ? d.data.length - 1 : i] : null; }
+function ivSkel(el, ok) { if (ok) el.classList.remove('dash-skeleton'); }
+
+function ivText(name, src, field, fmt, row) {
+  dash.draw(name, function (el) {
+    var d = dash.data(src);
+    if (d.status !== 'ok') { el.textContent = '—'; ivSkel(el, d.status !== 'loading'); return; }
+    var r = row === 'first' ? d.data[0] : d.data[d.data.length - 1];
+    el.textContent = r ? fmt(r[field]) : '—';
+    ivSkel(el, true);
+  });
+}
+ivText('lede-calls', 'daily', 'calls', ivFmt.n);
+ivText('lede-xfer', 'daily', 'transferred', ivFmt.n);
+ivText('lede-bsa', 'daily', 'bs_answered', ivFmt.n);
+ivText('lede-bsc', 'daily', 'bs_calls', ivFmt.n);
+ivText('k-calls', 'daily', 'calls', ivFmt.n);
+ivText('k-xfer', 'daily', 'transferred', ivFmt.n);
+ivText('k-bs', 'daily', 'bs_answer_rate', ivFmt.pct);
+ivText('k-len', 'daily', 'avg_secs', ivFmt.secs);
+ivText('k-esc', 'daily', 'escalations', ivFmt.n);
+ivText('k-flag', 'daily', 'flagged', ivFmt.n);
+ivText('k-serious', 'daily', 'serious_flags', ivFmt.n);
+ivText('k-calls-avg', 'week_avg', 'calls', ivFmt.n, 'first');
+ivText('k-xfer-avg', 'week_avg', 'transferred', ivFmt.n, 'first');
+ivText('k-bs-avg', 'week_avg', 'bs_answer_rate', ivFmt.pct, 'first');
+ivText('k-len-avg', 'week_avg', 'avg_secs', ivFmt.secs, 'first');
+ivText('k-esc-avg', 'week_avg', 'escalations', function (v) { return v === null ? '—' : d3.format('.1f')(v); }, 'first');
+
+dash.draw('lede-day', function (el) {
+  var r = ivRow('daily');
+  el.textContent = r ? ivFmt.day(r.date) : '—';
+});
+dash.draw('lede-phones', function (el) {
+  var d = dash.data('pending_phones');
+  el.textContent = d.status === 'ok' ? ivFmt.n(d.data) : '—';
+});
+
+// Stacked bars with a tooltip, sized from the element's width.
+function ivStack(el, rows, keys, labels, colors) {
+  el.replaceChildren();
+  var w = el.clientWidth || 600, h = 220, m = { t: 8, r: 8, b: 26, l: 32 };
+  var stack = d3.stack().keys(keys).value(function (d, k) { return Number(d[k]) || 0; })(rows);
+  var max = d3.max(rows, function (d) { return d3.sum(keys, function (k) { return Number(d[k]) || 0; }); }) || 1;
+  var x = d3.scaleBand().domain(rows.map(function (d) { return d.date; })).range([m.l, w - m.r]).padding(0.25);
+  var y = d3.scaleLinear().domain([0, max]).nice().range([h - m.b, m.t]);
+  var svg = d3.select(el).append('svg').attr('width', w).attr('height', h).attr('role', 'img').attr('aria-label', el.getAttribute('aria-label') || '');
+  svg.append('g').attr('class', 'iv-grid').attr('transform', 'translate(' + m.l + ',0)').call(d3.axisLeft(y).ticks(4).tickSize(-(w - m.l - m.r)).tickFormat(''));
+  svg.append('g').attr('transform', 'translate(' + m.l + ',0)').call(d3.axisLeft(y).ticks(4).tickSizeOuter(0));
+  var every = Math.ceil(rows.length / Math.max(1, Math.floor((w - m.l) / 46)));
+  svg.append('g').attr('transform', 'translate(0,' + (h - m.b) + ')').call(d3.axisBottom(x).tickSizeOuter(0).tickFormat(function (d, i) { return i % every ? '' : d3.utcFormat('%-m/%-d')(new Date(d + 'T00:00:00Z')); }));
+  stack.forEach(function (layer, li) {
+    svg.append('g').selectAll('rect').data(layer).join('rect')
+      .attr('x', function (d) { return x(d.data.date); }).attr('width', x.bandwidth())
+      .attr('y', function (d) { return y(d[1]); }).attr('height', function (d) { return Math.max(0, y(d[0]) - y(d[1])); })
+      .style('fill', colors[li]);
+  });
+  var tip = document.createElement('div'); tip.className = 'iv-tip'; tip.hidden = true; el.appendChild(tip);
+  svg.append('g').selectAll('rect').data(rows).join('rect')
+    .attr('x', function (d) { return x(d.date); }).attr('width', x.bandwidth()).attr('y', m.t).attr('height', h - m.t - m.b)
+    .style('fill', 'transparent')
+    .on('pointerenter pointermove', function (ev, d) {
+      tip.replaceChildren();
+      var t = document.createElement('strong'); t.textContent = ivFmt.day(d.date); tip.appendChild(t);
+      keys.forEach(function (k, i) { var line = document.createElement('div'); line.textContent = labels[i] + ': ' + ivFmt.n(d[k]); tip.appendChild(line); });
+      tip.hidden = false;
+      var px = x(d.date) + x.bandwidth() / 2, tw = tip.offsetWidth;
+      tip.style.left = Math.min(Math.max(0, px - tw / 2), w - tw) + 'px';
+      tip.style.top = '0px';
+    })
+    .on('pointerleave', function () { tip.hidden = true; });
+}
+
+function ivChart(name, keys, labels, colors) {
+  dash.draw(name, function (el) {
+    var d = dash.data('daily');
+    if (d.status !== 'ok') { el.textContent = d.status === 'error' ? 'This chart did not load.' : '—'; return; }
+    ivStack(el, d.data, keys, labels, colors);
+  });
+}
+ivChart('chart-calls', ['transferred', 'ivy_ended', 'caller_hung_up', 'failed', 'not_connected'],
+  ['Transferred', 'Ivy ended', 'Caller hung up', 'Failed', "Didn't connect"],
+  [dash.colors[0], dash.colors[1], dash.colors[2], 'var(--cds-chart-status-critical)', 'var(--cds-chart-status-critical)']);
+ivChart('chart-queue', ['bs_answered', 'bs_unanswered'], ['Answered', 'Unanswered'], [dash.colors[0], 'var(--cds-chart-status-critical)']);
+ivChart('chart-ident', ['id_by_phone', 'id_by_name', 'unidentified'], ['By phone', 'By name and company', 'Not identified'],
+  [dash.colors[0], dash.colors[1], 'var(--cds-chart-muted)']);
+
+function ivCell(tr, text, cls) { var td = document.createElement('td'); td.textContent = text; if (cls) td.className = cls; tr.appendChild(td); return td; }
+
+dash.draw('flags-body', function (tb) {
+  var d = dash.data('flags');
+  tb.replaceChildren();
+  if (d.status !== 'ok') return;
+  d.data.forEach(function (r) {
+    var tr = document.createElement('tr'); tr.setAttribute('data-key', r.conversation);
+    ivCell(tr, r.when); ivCell(tr, r.caller); ivCell(tr, r.title);
+    ivCell(tr, r.issues, (r.serious === true || r.serious === 'true') ? 'iv-bad' : '');
+    ivCell(tr, r.outcome); ivCell(tr, r.ticket || ''); ivCell(tr, r.conversation, 'iv-mono');
+    tb.appendChild(tr);
+  });
+});
+dash.draw('flags-empty', function (el) {
+  var d = dash.data('flags');
+  el.textContent = d.status === 'error' ? 'The flagged calls did not load.' : (d.status === 'ok' && d.data.length === 0 ? 'No calls flagged in the last 7 days.' : '');
+});
+
+dash.draw('health-body', function (tb) {
+  var d = dash.data('daily');
+  tb.replaceChildren();
+  if (d.status !== 'ok') return;
+  d.data.slice().reverse().forEach(function (r) {
+    var tr = document.createElement('tr'); tr.setAttribute('data-key', r.date);
+    ivCell(tr, ivFmt.day(r.date));
+    ivCell(tr, ivFmt.n(r.conversations), 'num');
+    ivCell(tr, ivFmt.n(r.closure_tickets), 'num');
+    ivCell(tr, ivFmt.n(r.closure_notes), 'num');
+    ivCell(tr, ivFmt.n(r.closure_skipped), 'num');
+    ivCell(tr, ivFmt.n(r.closure_gap), 'num' + (Number(r.closure_gap) > 0 ? ' iv-bad' : ''));
+    ivCell(tr, ivFmt.n(r.closure_errors), 'num' + (Number(r.closure_errors) > 0 ? ' iv-warn' : ''));
+    ivCell(tr, ivFmt.n(r.failed), 'num' + (Number(r.failed) > 0 ? ' iv-warn' : ''));
+    ivCell(tr, ivFmt.n(r.not_connected), 'num' + (Number(r.not_connected) > 0 ? ' iv-warn' : ''));
+    ivCell(tr, ivFmt.secs(r.bs_avg_wait_answered), 'num');
+    tb.appendChild(tr);
+  });
+});
+
+// ----- Phone approvals -----
+function ivShow(id) {
+  document.querySelectorAll('.iv-msg').forEach(function (p) { p.hidden = p.id !== id; });
+}
+
+async function ivSaveDecision(r, decision, field) {
+  var db = await claude.use('db'); var user = await claude.use('user');
+  if (!db) throw new Error('no db');
+  var who = null;
+  try { who = user ? await user.id() : null; } catch (e) { who = null; }
+  await db.doc('data/phones/decisions/' + ivKey(r)).set({
+    phone: String(r.phone), contact_id: String(r.contact_id), contact: String(r.contact || ''),
+    decision: decision, field: field || null, by: who, at: new Date().toISOString()
+  });
+}
+
+function ivPayload(res) {
+  var p = res && res.payload !== undefined ? res.payload : res;
+  if (typeof p === 'string') { try { p = JSON.parse(p); } catch (e) { /* leave as text */ } }
+  return p;
+}
+
+async function ivApprove(r, btns) {
+  btns.forEach(function (b) { b.disabled = true; });
+  var mcp = await claude.use('mcp');
+  if (!mcp) { ivShow('msg-mcp'); btns.forEach(function (b) { b.disabled = false; }); return; }
+  var field = null, outcome = null;
+  try {
+    var got = ivPayload(await mcp.callTool('StackJack', 'stackjack_run_readonly_tool', { tool_name: 'at_get_contact', arguments: { contactId: Number(r.contact_id) } }));
+    var c = (got && got.item) || got || {};
+    var digits = function (s) { var d = String(s || '').replace(/\D/g, ''); return d.length === 11 && d[0] === '1' ? d.slice(1) : d; };
+    var want = digits(r.phone);
+    var fields = ['phone', 'mobilePhone', 'alternatePhone'];
+    if (fields.some(function (f) { return digits(c[f]) === want; })) {
+      outcome = 'already';
+    } else {
+      field = fields.find(function (f) { return !String(c[f] || '').trim(); }) || null;
+      if (!field) { ivShow('msg-full'); btns.forEach(function (b) { b.disabled = false; }); return; }
+      var upd = {}; upd[field] = ivFmt.phone(r.phone);
+      await mcp.callTool('StackJack', 'stackjack_run_tool', { tool_name: 'at_update_contact', arguments: { contactId: Number(r.contact_id), fieldsJson: JSON.stringify(upd) } });
+      outcome = 'approved';
+    }
+  } catch (e) {
+    ivShow('msg-mcp'); btns.forEach(function (b) { b.disabled = false; }); return;
+  }
+  try { await ivSaveDecision(r, outcome, field); } catch (e) { ivShow('msg-save'); return; }
+  ivShow(outcome === 'already' ? 'msg-already' : 'msg-added');
+}
+
+async function ivReject(r, btns) {
+  btns.forEach(function (b) { b.disabled = true; });
+  try { await ivSaveDecision(r, 'rejected', null); ivShow('msg-rejected'); }
+  catch (e) { ivShow('msg-save'); btns.forEach(function (b) { b.disabled = false; }); }
+}
+
+dash.draw('phones-body', function (tb) {
+  var p = dash.data('phones'), dec = dash.data('decisions');
+  tb.replaceChildren();
+  if (p.status !== 'ok') return;
+  var done = {};
+  (dec.status === 'ok' ? dec.data : []).forEach(function (d) { done[d.id] = true; });
+  p.data.filter(function (r) { return !done[ivKey(r)]; }).forEach(function (r) {
+    var tr = document.createElement('tr'); tr.setAttribute('data-key', r.key);
+    ivCell(tr, ivFmt.phone(r.phone));
+    ivCell(tr, r.contact || ('Contact ' + r.contact_id));
+    ivCell(tr, r.context || '');
+    ivCell(tr, ivFmt.n(r.calls), 'num');
+    ivCell(tr, r.last || '');
+    ivCell(tr, r.shared_note || '', r.shared_note ? 'iv-warn' : '');
+    var td = document.createElement('td'); td.style.whiteSpace = 'nowrap';
+    var a = document.createElement('button'); a.type = 'button'; a.className = 'iv-btn iv-btn-primary'; a.textContent = 'Approve';
+    var x = document.createElement('button'); x.type = 'button'; x.className = 'iv-btn'; x.textContent = 'Reject';
+    a.addEventListener('click', function () { ivApprove(r, [a, x]); });
+    x.addEventListener('click', function () { ivReject(r, [a, x]); });
+    td.appendChild(a); td.appendChild(x); tr.appendChild(td);
+    tb.appendChild(tr);
+  });
+});
+dash.draw('phones-empty', function (el) {
+  var d = dash.data('pending_phones');
+  if (dash.data('phones').status === 'error') { el.textContent = 'The phone list did not load.'; return; }
+  el.textContent = d.status === 'ok' && Number(d.data) === 0 ? 'Nothing to review.' : '';
+});
+</script>
