@@ -43,12 +43,12 @@
 
 <div class="iv">
   <header id="top">
-    <h1 class="iv-title">Ivy daily status</h1>
+    <h1 class="iv-title">Ivy daily status for <span data-draw="day-shown">—</span></h1>
   </header>
 
   <section class="iv-kpis" id="kpis" aria-label="Yesterday at a glance">
     <div class="iv-card" id="kpi-calls">
-      <div class="iv-kpi-label">Calls, last day shown</div>
+      <div class="iv-kpi-label">Calls</div>
       <div class="iv-kpi-value dash-skeleton" data-draw="k-calls" data-source="daily" data-field="calls" data-row="13">—</div>
       <div class="iv-kpi-sub">Typical weekday <span data-draw="k-calls-avg" data-source="week_avg" data-field="calls" data-row="0">—</span></div>
     </div>
@@ -86,7 +86,7 @@
     <div class="iv-tablewrap">
       <table class="iv-table" data-source="phones" data-row-key="key">
         <thead><tr>
-          <th data-field="phone">Number</th><th data-field="contact">Contact</th><th data-field="reason">Advice</th>
+          <th data-field="phone">Number</th><th data-field="contact">Contact</th><th>Company</th><th>On the contact now</th><th data-field="reason">Advice</th>
           <th data-field="line">Line</th><th data-field="caller_id">Caller ID</th><th data-field="also_called">Also called from it</th>
           <th data-field="on_file_for">On file for</th><th class="num" data-field="calls">Calls</th><th data-field="last">Last call</th>
           <th data-field="suggested_field">Add to</th><th>Decision</th>
@@ -95,8 +95,8 @@
       </table>
     </div>
     <p class="iv-empty" data-draw="phones-empty">—</p>
-    <p class="iv-msg iv-ok" id="msg-added" hidden>Number added to the contact.</p>
-    <p class="iv-msg iv-ok" id="msg-already" hidden>That number is already on the contact. Marked done.</p>
+    <p class="iv-msg iv-ok" id="msg-added" hidden>Number added.</p>
+    <p class="iv-msg iv-ok" id="msg-already" hidden>Already on the contact. Nothing changed.</p>
     <p class="iv-msg iv-ok" id="msg-rejected" hidden>Rejected. It won't be proposed again.</p>
     <p class="iv-msg iv-warn" id="msg-pick" hidden>Pick a field in "Add to" first.</p>
     <p class="iv-msg iv-warn" id="msg-occupied" hidden>That field already holds a different number. Nothing was changed. Pick an empty field, or edit the contact in Autotask.</p>
@@ -261,6 +261,11 @@ ivText('k-len-avg', 'week_avg', 'avg_secs', ivFmt.secs, 'first');
 ivText('k-esc-avg', 'week_avg', 'escalations', function (v) { return v === null ? '—' : d3.format('.1f')(v); }, 'first');
 ivText('k-flag-avg', 'week_avg', 'flagged', function (v) { return v === null ? '—' : d3.format('.1f')(v); }, 'first');
 
+dash.draw('day-shown', function (el) {
+  var r = ivRow('daily');
+  el.textContent = r ? d3.utcFormat('%A, %b %-d')(new Date(r.date + 'T00:00:00Z')) : '\u2014';
+});
+
 dash.draw('phones-count', function (el) {
   var d = dash.data('pending_phones');
   el.textContent = d.status === 'ok' ? ivFmt.n(d.data) : '—';
@@ -377,6 +382,39 @@ function ivPayload(res) {
 }
 
 var IV_FIELDS = { phone: 'Phone', mobilePhone: 'Mobile', alternatePhone: 'Alternate' };
+function ivDigits(s) { var d = String(s || '').replace(/\D/g, ''); return d.length === 11 && d[0] === '1' ? d.slice(1) : d; }
+
+// Current contact and company from Autotask, read through the viewer's StackJack. Cached per page view.
+var IV_CT = {}, IV_CO = {};
+async function ivReadTool(name, args) {
+  var mcp = await claude.use('mcp');
+  if (!mcp) throw new Error('no mcp');
+  var got = ivPayload(await mcp.callTool('StackJack', 'stackjack_run_readonly_tool', { tool_name: name, arguments: args }));
+  return (got && got.item) || got || {};
+}
+function ivContact(id) {
+  if (!IV_CT[id]) IV_CT[id] = ivReadTool('at_get_contact', { contactId: Number(id) }).catch(function (e) { delete IV_CT[id]; throw e; });
+  return IV_CT[id];
+}
+function ivCompany(id) {
+  if (!IV_CO[id]) IV_CO[id] = ivReadTool('at_get_company', { companyId: Number(id) }).catch(function (e) { delete IV_CO[id]; throw e; });
+  return IV_CO[id];
+}
+// "Mobile 626-253-1935 (1 digit off)" style summary of the contact's phone fields.
+function ivOnContact(c, want) {
+  var parts = [];
+  Object.keys(IV_FIELDS).forEach(function (f) {
+    var d = ivDigits(c[f]); if (!d) return;
+    var note = '';
+    if (d === want) note = ' (this number)';
+    else if (d.length === want.length) {
+      var diff = 0; for (var i = 0; i < d.length; i++) if (d[i] !== want[i]) diff++;
+      if (diff === 1) note = ' (1 digit off)';
+    }
+    parts.push(IV_FIELDS[f] + ' ' + ivFmt.phone(d) + note);
+  });
+  return parts.length ? parts.join(' \u00b7 ') : 'No numbers';
+}
 
 async function ivApprove(r, field, btns) {
   if (!field) { ivShow('msg-pick'); return; }
@@ -385,18 +423,21 @@ async function ivApprove(r, field, btns) {
   if (!mcp) { ivShow('msg-mcp'); btns.forEach(function (b) { b.disabled = false; }); return; }
   var outcome = null;
   try {
-    var got = ivPayload(await mcp.callTool('StackJack', 'stackjack_run_readonly_tool', { tool_name: 'at_get_contact', arguments: { contactId: Number(r.contact_id) } }));
-    var c = (got && got.item) || got || {};
-    var digits = function (s) { var d = String(s || '').replace(/\D/g, ''); return d.length === 11 && d[0] === '1' ? d.slice(1) : d; };
-    var want = digits(r.phone);
-    if (Object.keys(IV_FIELDS).some(function (f) { return digits(c[f]) === want; })) {
+    delete IV_CT[r.contact_id];
+    var c = await ivContact(r.contact_id);
+    var want = ivDigits(r.phone);
+    var have = Object.keys(IV_FIELDS).filter(function (f) { return ivDigits(c[f]) === want; })[0];
+    if (have) {
       outcome = 'already';
+      document.getElementById('msg-already').textContent = ivFmt.phone(want) + ' is already in ' + (c.firstName || '') + ' ' + (c.lastName || '') + "'s " + IV_FIELDS[have] + ' field. Nothing changed.';
     } else if (String(c[field] || '').trim()) {
       ivShow('msg-occupied'); btns.forEach(function (b) { b.disabled = false; }); return;
     } else {
       var upd = {}; upd[field] = ivFmt.phone(r.phone);
       await mcp.callTool('StackJack', 'stackjack_run_tool', { tool_name: 'at_update_contact', arguments: { contactId: Number(r.contact_id), fieldsJson: JSON.stringify(upd) } });
       outcome = 'approved';
+      delete IV_CT[r.contact_id];
+      document.getElementById('msg-added').textContent = ivFmt.phone(want) + ' added to ' + (c.firstName || '') + ' ' + (c.lastName || '') + "'s " + IV_FIELDS[field] + ' field.';
     }
   } catch (e) {
     ivShow('msg-mcp'); btns.forEach(function (b) { b.disabled = false; }); return;
@@ -426,6 +467,15 @@ dash.draw('phones-body', function (tb) {
       var tr = document.createElement('tr'); tr.setAttribute('data-key', r.key);
       ivCell(tr, ivFmt.phone(r.phone));
       ivCell(tr, r.contact || ('Contact ' + r.contact_id));
+      var tdCo = ivCell(tr, '\u2026'), tdNow = ivCell(tr, '\u2026');
+      (function (r, tdCo, tdNow) {
+        ivContact(r.contact_id).then(function (c) {
+          tdNow.textContent = ivOnContact(c, ivDigits(r.phone));
+          if (/this number|1 digit off/.test(tdNow.textContent)) tdNow.className = 'iv-warn';
+          return ivCompany(c.companyID || r.company_id);
+        }).then(function (co) { tdCo.textContent = co.companyName || ''; })
+          .catch(function () { if (tdCo.textContent === '\u2026') tdCo.textContent = ''; if (tdNow.textContent === '\u2026') tdNow.textContent = 'Not read'; });
+      })(r, tdCo, tdNow);
       ivCell(tr, r.reason || '', IV_ADVICE[r.advice] || '');
       ivCell(tr, r.line || '');
       ivCell(tr, r.caller_id || '');
