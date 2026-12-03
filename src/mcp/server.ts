@@ -60,6 +60,7 @@ export const EXCLUDED_QUEUE_IDS = new Set<number>([8]);
 export { isPlaceholderSpokenName, NON_NAME_TOKENS, PLACEHOLDER_PAIRS } from '../utils/name-match.js';
 import { buildUnidentifiedCallerLines } from '../utils/closure-clues.js';
 import { escalateOnRepeat, callerReportsPriorContact, priorityRank, type EscalationDeps } from '../utils/repeat-escalation.js';
+import { callbackRiderFor } from '../utils/callback-rider.js';
 import { getStatusNotice } from '../utils/status-notice.js';
 import { companySearchWord, pickSpokenCompany, exactFullNameLock, SPOKEN_COMPANY_SCOPE_RIDER, SPOKEN_COMPANY_NEED_LAST_GUIDANCE, SPOKEN_COMPANY_ASK_GUIDANCE } from '../utils/spoken-company-lock.js';
 
@@ -2391,9 +2392,16 @@ export class AutotaskMcpServer {
   }): Promise<Record<string, unknown>> {
     const c = opts.contact ?? {};
     const companyId = (opts.companyId ?? null) as number | null;
-    const companyName = opts.companyName !== undefined
-      ? opts.companyName
-      : await this.companyNameOf(companyId);
+    // Call-back rider (utils/callback-rider.ts): looked up alongside the company
+    // name; null on any failure, which leaves the lock exactly as before.
+    const [companyName, callback] = await Promise.all([
+      opts.companyName !== undefined ? opts.companyName : this.companyNameOf(companyId),
+      callbackRiderFor({
+        searchTickets: (q) => this.autotaskService.searchTickets(q as any),
+        searchTicketNotes: (id) => this.autotaskService.searchTicketNotes(id),
+      }, c.id ?? opts.contactId ?? null),
+    ]);
+    if (callback) this.logger.info('Lock: call-back rider', { contactId: c.id ?? opts.contactId ?? null });
     const firstName = c.firstName ?? null;
     const goesBy = c.middleInitial || null;
     // What she will actually say out loud, which is what the caller compares
@@ -2415,7 +2423,7 @@ export class AutotaskMcpServer {
       // name instead of reading a combined "Cassandra (Sandy)" string aloud.
       goes_by: goesBy,
       is_primary: c.primaryContact ?? false,
-      guidance: opts.rider ? `${greeting} ${opts.rider}` : greeting,
+      guidance: [greeting, callback, opts.rider].filter(Boolean).join(' '),
     };
   }
 
