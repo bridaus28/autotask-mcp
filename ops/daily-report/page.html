@@ -40,6 +40,8 @@
 .iv-kpi-note { font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); margin: calc(-1 * var(--cds-gap-md)) 0 0; }
 .iv-select { font: inherit; font-size: var(--cds-font-size-caption); }
 .iv-linkbtn { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: var(--color-border-line); text-underline-offset: 3px; }
+.iv-a { color: inherit; text-decoration: underline; text-decoration-color: var(--color-border-line); text-underline-offset: 3px; }
+.iv-a:hover { text-decoration-color: currentColor; }
 .iv-linkbtn:hover { text-decoration-color: currentColor; }
 .iv-linkbtn::before { content: "\25B8\00A0"; color: var(--color-fg-muted); }
 .iv-linkbtn[aria-expanded="true"]::before { content: "\25BE\00A0"; }
@@ -161,7 +163,7 @@
 
   <section class="iv-card" id="flags">
     <h2 class="iv-h">Calls flagged in the last 7 days</h2>
-    <p class="iv-note">From ElevenLabs' review of each call. Identity leak, made something up, tool failed and failed calls are serious; the rest are quality signals. Click a call to read why it was flagged, the call details and the full transcript.</p>
+    <p class="iv-note">From ElevenLabs' review of each call. Identity leak, made something up, tool failed and failed calls are serious; the rest are quality signals. Click a call to read why it was flagged, the call details and the full transcript. Tickets open in Autotask and conversation IDs in ElevenLabs.</p>
     <div class="iv-tablewrap">
       <table class="iv-table" data-source="flags" data-row-key="conversation">
         <thead><tr>
@@ -174,21 +176,6 @@
     <p class="iv-empty" data-draw="flags-empty">—</p>
   </section>
 
-  <section class="iv-card" id="health">
-    <h2 class="iv-h">Health checks by day</h2>
-    <p class="iv-note">Every call where the caller spoke should end in one closure record (a ticket, a note on a ticket, or a deliberate skip). "Missing closures" counts calls without one; anything above zero means the closure webhook needs a look.</p>
-    <div class="iv-tablewrap">
-      <table class="iv-table" data-source="daily" data-row-key="date">
-        <thead><tr>
-          <th data-field="date">Day</th><th class="num" data-field="conversations">Spoke</th><th class="num" data-field="closure_tickets">Tickets</th>
-          <th class="num" data-field="closure_notes">Notes</th><th class="num" data-field="closure_skipped">Skipped</th><th class="num" data-field="closure_gap">Missing closures</th>
-          <th class="num" data-field="closure_errors">Closure errors</th><th class="num" data-field="failed">Failed</th><th class="num" data-field="not_connected">Didn't connect</th>
-          <th class="num" data-field="bs_avg_wait_answered">Avg queue wait</th>
-        </tr></thead>
-        <tbody data-draw="health-body"></tbody>
-      </table>
-    </div>
-  </section>
 </div>
 
 <script>
@@ -350,6 +337,17 @@ ivChart('chart-queue', ['bs_answered', 'bs_unanswered'], ['Answered', 'Unanswere
 ivChart('chart-ident', ['id_by_phone', 'id_by_name', 'unidentified'], ['By phone', 'By name and company', 'Not identified'],
   [dash.colors[0], dash.colors[1], 'var(--cds-chart-muted)']);
 
+var IV_AT = 'https://ww15.autotask.net/Autotask/AutotaskExtend/ExecuteCommand.aspx?Code=';
+function ivTicketUrl(n) { return /^T\d{8}\.\d{4}$/.test(n || '') ? IV_AT + 'OpenTicketDetail&TicketNumber=' + n : ''; }
+function ivCompanyUrl(id) { return /^\d+$/.test(String(id || '')) ? IV_AT + 'OpenAccount&AccountID=' + id : ''; }
+function ivConvUrl(id) { return /^conv_[A-Za-z0-9]+$/.test(id || '') ? 'https://elevenlabs.io/app/agents/history/' + id : ''; }
+// A cell whose text links out when there is a safe address, plain text otherwise.
+function ivLinkCell(tr, text, href, cls) {
+  var td = document.createElement('td'); if (cls) td.className = cls;
+  if (href && text) { var a = document.createElement('a'); a.href = href; a.target = '_blank'; a.rel = 'noopener'; a.textContent = text; a.className = 'iv-a'; td.appendChild(a); }
+  else td.textContent = text || '';
+  tr.appendChild(td); return td;
+}
 function ivCell(tr, text, cls) { var td = document.createElement('td'); td.textContent = text; if (cls) td.className = cls; tr.appendChild(td); return td; }
 
 var IV_FLAG_OPEN = {};
@@ -384,7 +382,7 @@ function ivFlagDetail(r, cols) {
   (d.facts || []).forEach(function (f) { fact(f.label, f.label === 'Caller number' ? ivFmt.phone(f.value) : f.value); });
   if (d.company_id) {
     var fco = fact('Company', '…');
-    ivCompany(d.company_id).then(function (co) { fco.lastChild.textContent = co.companyName || ('Company ' + d.company_id); })
+    ivCompany(d.company_id).then(function (co) { var l = ivEl('a', co.companyName || ('Company ' + d.company_id), 'iv-a'); l.href = ivCompanyUrl(d.company_id); l.target = '_blank'; l.rel = 'noopener'; fco.lastChild.replaceWith(l); })
       .catch(function () { fco.lastChild.textContent = 'Company ' + d.company_id; });
   }
   if (d.reason) { var fr = fact('Call reason', d.reason); fr.style.gridColumn = '1 / -1'; }
@@ -421,7 +419,7 @@ dash.draw('flags-body', function (tb) {
     var btn = ivEl('button', r.title || 'Untitled call', 'iv-linkbtn'); btn.type = 'button';
     tdc.appendChild(btn);
     ivCell(tr, r.issues, (r.serious === true || r.serious === 'true') ? 'iv-bad' : '');
-    ivCell(tr, r.outcome); ivCell(tr, r.ticket || ''); ivCell(tr, r.conversation, 'iv-mono');
+    ivCell(tr, r.outcome); ivLinkCell(tr, r.ticket || '', ivTicketUrl(r.ticket)); ivLinkCell(tr, r.conversation, ivConvUrl(r.conversation), 'iv-mono');
     tb.appendChild(tr);
     var detail = null;
     function show(open) {
@@ -440,25 +438,6 @@ dash.draw('flags-empty', function (el) {
   el.textContent = d.status === 'error' ? 'The flagged calls did not load.' : (d.status === 'ok' && d.data.length === 0 ? 'No calls flagged in the last 7 days.' : '');
 });
 
-dash.draw('health-body', function (tb) {
-  var d = dash.data('daily');
-  tb.replaceChildren();
-  if (d.status !== 'ok') return;
-  d.data.slice().reverse().forEach(function (r) {
-    var tr = document.createElement('tr'); tr.setAttribute('data-key', r.date);
-    ivCell(tr, ivFmt.day(r.date));
-    ivCell(tr, ivFmt.n(r.conversations), 'num');
-    ivCell(tr, ivFmt.n(r.closure_tickets), 'num');
-    ivCell(tr, ivFmt.n(r.closure_notes), 'num');
-    ivCell(tr, ivFmt.n(r.closure_skipped), 'num');
-    ivCell(tr, ivFmt.n(r.closure_gap), 'num' + (Number(r.closure_gap) > 0 ? ' iv-bad' : ''));
-    ivCell(tr, ivFmt.n(r.closure_errors), 'num' + (Number(r.closure_errors) > 0 ? ' iv-warn' : ''));
-    ivCell(tr, ivFmt.n(r.failed), 'num' + (Number(r.failed) > 0 ? ' iv-warn' : ''));
-    ivCell(tr, ivFmt.n(r.not_connected), 'num' + (Number(r.not_connected) > 0 ? ' iv-warn' : ''));
-    ivCell(tr, ivFmt.secs(r.bs_avg_wait_answered), 'num');
-    tb.appendChild(tr);
-  });
-});
 
 // ----- Phone approvals -----
 function ivShow(id) {
@@ -576,7 +555,7 @@ dash.draw('phones-body', function (tb) {
       ivCell(tr, r.also_called || '');
       ivCell(tr, r.on_file_for || '');
       ivCell(tr, ivFmt.n(r.calls), 'num');
-      ivCell(tr, r.last || '');
+      ivLinkCell(tr, r.last || '', ivConvUrl(r.conversation));
       var tdf = document.createElement('td');
       var sel = document.createElement('select'); sel.className = 'iv-select'; sel.setAttribute('aria-label', 'Add to field');
       sel.appendChild(new Option('Choose', ''));
@@ -610,7 +589,12 @@ dash.draw('phones-body', function (tb) {
               (free ? ', so this would go in ' + IV_FIELDS[free] + '.' : ', and all three phone fields are full: edit the contact in Autotask.');
           }
           return ivCompany(c.companyID || r.company_id);
-        }).then(function (co) { tdCo.textContent = co.companyName || ''; })
+        }).then(function (co) {
+          var href = ivCompanyUrl(co.id || r.company_id);
+          tdCo.replaceChildren();
+          if (href && co.companyName) { var l = document.createElement('a'); l.href = href; l.target = '_blank'; l.rel = 'noopener'; l.className = 'iv-a'; l.textContent = co.companyName; tdCo.appendChild(l); }
+          else tdCo.textContent = co.companyName || '';
+        })
           .catch(function () { if (tdCo.textContent === '…') tdCo.textContent = ''; if (tdNow.textContent === '…') tdNow.textContent = 'Not read'; });
       })(r, tdCo, tdNow, tdAdv, sel, a);
       tb.appendChild(tr);
