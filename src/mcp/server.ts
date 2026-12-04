@@ -61,6 +61,7 @@ export { isPlaceholderSpokenName, NON_NAME_TOKENS, PLACEHOLDER_PAIRS } from '../
 import { buildUnidentifiedCallerLines } from '../utils/closure-clues.js';
 import { escalateOnRepeat, callerReportsPriorContact, priorityRank, type EscalationDeps } from '../utils/repeat-escalation.js';
 import { callbackRiderFor } from '../utils/callback-rider.js';
+import { missedTransferLineFor } from '../utils/missed-transfers.js';
 import { getStatusNotice } from '../utils/status-notice.js';
 import { companySearchWord, pickSpokenCompany, exactFullNameLock, SPOKEN_COMPANY_SCOPE_RIDER, SPOKEN_COMPANY_NEED_LAST_GUIDANCE, SPOKEN_COMPANY_ASK_GUIDANCE } from '../utils/spoken-company-lock.js';
 
@@ -1976,15 +1977,24 @@ export class AutotaskMcpServer {
               title = `[Unverified] ${unidLabel} - ${subjectClause}`.substring(0, 255);
             }
 
-            const callerLines: string[] = fullyIdentified
-              ? [`Caller: ${callerName}`]
-              : companyOnlyIdentified
-                ? [`Caller: Unverified contact at ${effectiveCompanyName || `company ${effectiveCompanyId}`}`]
-                : await buildUnidentifiedCallerLines(
-                    (p) => resolvePhoneAccount(this.autotaskService, p),
-                    async (id) => (await this.autotaskService.getCompany(id))?.companyName ?? null,
-                    callerPhone, payload.transcript,
-                  );
+            // Unanswered earlier transfers today (utils/missed-transfers.ts): staff-only
+            // line from 1Stream; null on no key or any failure.
+            const missedStartMs = Number(metadata.start_time_unix_secs) > 0
+              ? Number(metadata.start_time_unix_secs) * 1000
+              : Date.now() - (Number(metadata.call_duration_secs) || 0) * 1000;
+            const [callerLines, missedLine] = await Promise.all([
+              fullyIdentified
+                ? Promise.resolve([`Caller: ${callerName}`])
+                : companyOnlyIdentified
+                  ? Promise.resolve([`Caller: Unverified contact at ${effectiveCompanyName || `company ${effectiveCompanyId}`}`])
+                  : buildUnidentifiedCallerLines(
+                      (p) => resolvePhoneAccount(this.autotaskService, p),
+                      async (id) => (await this.autotaskService.getCompany(id))?.companyName ?? null,
+                      callerPhone, payload.transcript,
+                    ),
+              missedTransferLineFor(process.env.ONESTREAM_API_KEY || '', callerPhone, missedStartMs),
+            ]) as [string[], string | null];
+            if (missedLine) this.logger.info('Call closure: unanswered earlier transfer', { conversationId: payload.conversation_id });
 
             const descriptionLines = [
               '== Ivy Call Closure Report ==',
@@ -2000,6 +2010,7 @@ export class AutotaskMcpServer {
               `Duration: ${durationStr}`,
               `Business Status: ${businessStatus}`,
               transferredTo ? `Transferred To: ${transferredTo}` : null,
+              missedLine,
               `Call Outcome: ${callOutcome}`,
               `Termination: ${termination}`,
               '',
