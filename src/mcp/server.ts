@@ -63,6 +63,7 @@ import { escalateOnRepeat, callerReportsPriorContact, priorityRank, type Escalat
 import { callbackRiderFor } from '../utils/callback-rider.js';
 import { missedTransferLineFor } from '../utils/missed-transfers.js';
 import { getStatusNotice } from '../utils/status-notice.js';
+import { buildClosureTitle } from '../utils/closure-title.js';
 import { companySearchWord, pickSpokenCompany, exactFullNameLock, SPOKEN_COMPANY_SCOPE_RIDER, SPOKEN_COMPANY_NEED_LAST_GUIDANCE, SPOKEN_COMPANY_ASK_GUIDANCE } from '../utils/spoken-company-lock.js';
 
 // The single answer for "you do not have a name". Deliberately identical whether
@@ -1952,30 +1953,21 @@ export class AutotaskMcpServer {
             const termination = metadata.termination_reason || 'unknown';
             const callOutcome = analysis.call_successful || 'unknown';
 
-            // Title format follows MSPIntegrations convention:
-            //   [User or Company] - [Action Required] - [System or Service]
-            // ticket_action and ticket_system are filled by the agent per
-            // data_collection schemas. Fall back to a truncated call_reason
-            // if either is missing.
-            const ticketAction = (dataCollection.ticket_action?.value || '').trim();
-            const ticketSystem = (dataCollection.ticket_system?.value || '').trim() || 'General IT Support';
-            const truncatedReason = callReason.length > 60
-              ? callReason.slice(0, 60).replace(/[ ,.;:!?-]+$/, '') + '...'
-              : callReason;
-            const subjectClause = ticketAction
-              ? `${ticketAction} - ${ticketSystem}`
-              : `${truncatedReason} - ${ticketSystem}`;
-
-            let title: string;
-            if (fullyIdentified) {
-              title = `${callerName} - ${subjectClause}`.substring(0, 255);
-            } else if (companyOnlyIdentified) {
-              const coLabel = effectiveCompanyName || `Company ${effectiveCompanyId}`;
-              title = `[Unverified] ${coLabel} - ${subjectClause}`.substring(0, 255);
-            } else {
-              const unidLabel = cnamName ? `${cnamName} ${callerPhone}` : callerPhone;
-              title = `[Unverified] ${unidLabel} - ${subjectClause}`.substring(0, 255);
-            }
+            // Title per the CVIT title standard (utils/closure-title.ts):
+            //   Subject - Problem or request - System (system optional, 80 max).
+            // ticket_action and ticket_system come from the agent's
+            // data_collection; call_reason is the fallback for an empty action.
+            const titleSubject = fullyIdentified
+              ? callerName!
+              : companyOnlyIdentified
+                ? `[Unverified] ${effectiveCompanyName || `Company ${effectiveCompanyId}`}`
+                : `[Unverified] ${cnamName ? `${cnamName} ${callerPhone}` : callerPhone}`;
+            const title = buildClosureTitle({
+              subject: titleSubject,
+              action: dataCollection.ticket_action?.value,
+              system: dataCollection.ticket_system?.value,
+              callReason: hasRealCallReason ? rawCallReason : null,
+            });
 
             // Unanswered earlier transfers today (utils/missed-transfers.ts): staff-only
             // line from 1Stream; null on no key or any failure.

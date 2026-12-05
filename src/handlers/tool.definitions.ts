@@ -360,7 +360,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
         },
         title: {
           type: 'string',
-          description: 'Ticket title or summary. Required.'
+          description: 'Ticket title: subject - problem or request - system. Customers see it on every email and text, so aim for 60 characters, never over 80. Subject: the person the ticket is about, spelled as on their contact record, or the device, site or company when no person is involved; start with [Unverified] when the caller\'s identity is unresolved. Problem or request: what is wrong or wanted in the caller\'s words, 40 characters at most ("Outlook not opening", "New user setup", "Access to N drive"), led by the issue, not a verb like troubleshoot, investigate, resolve, repair, fix, help or assist with. System: add only a specific product or device the middle does not already name; otherwise leave it off, so the title has two parts. A call with no issue states what is known: "Callback request, no issue given". No ticket numbers. Required.'
         },
         description: {
           type: 'string',
