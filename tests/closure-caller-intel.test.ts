@@ -1,6 +1,6 @@
 // B1: carrier-lookup intel lands in closure artifacts (2026-08-16).
-// The description builder and unidentified title are inline in the /call-closure
-// handler, so these tests exercise the same formatting decisions as pure logic:
+// The description builder is inline in the /call-closure
+// handler (titles: closure-title.test.ts), so these tests exercise the same formatting decisions as pure logic:
 // present fields render, absent fields leave no empty labels behind.
 
 const buildIntelLines = (dv: Record<string, string>) => {
@@ -15,11 +15,6 @@ const buildIntelLines = (dv: Record<string, string>) => {
   ].filter(l => l !== null);
 };
 
-const unidTitle = (dv: Record<string, string>, phone: string, clause: string) => {
-  const cnamName = String(dv.caller_name_lookup || '').trim();
-  const unidLabel = cnamName ? `${cnamName} ${phone}` : phone;
-  return `[Unverified] ${unidLabel} - ${clause}`.substring(0, 255);
-};
 
 describe('B1 closure caller intel', () => {
   it('renders all fields when the lookup returned them (the Yolanda shape)', () => {
@@ -39,11 +34,5 @@ describe('B1 closure caller intel', () => {
   it('renders line type without carrier and vice versa', () => {
     expect(buildIntelLines({ line_type: 'nonFixedVoip' })).toEqual(['Line: nonFixedVoip']);
     expect(buildIntelLines({ line_type_carrier: 'Onvoy' })).toEqual(['Line: Onvoy']);
-  });
-  it('unidentified title carries the CNAM name when present', () => {
-    expect(unidTitle({ caller_name_lookup: 'YOLANDA CAMPOS' }, '+19099928054', 'Callback - General IT Support'))
-      .toBe('[Unverified] YOLANDA CAMPOS +19099928054 - Callback - General IT Support');
-    expect(unidTitle({}, '+19099928054', 'Callback - General IT Support'))
-      .toBe('[Unverified] +19099928054 - Callback - General IT Support');
   });
 });
