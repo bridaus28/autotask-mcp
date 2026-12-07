@@ -60,7 +60,7 @@ export const EXCLUDED_QUEUE_IDS = new Set<number>([8]);
 export { isPlaceholderSpokenName, NON_NAME_TOKENS, PLACEHOLDER_PAIRS } from '../utils/name-match.js';
 import { buildUnidentifiedCallerLines } from '../utils/closure-clues.js';
 import { escalateOnRepeat, callerReportsPriorContact, priorityRank, type EscalationDeps } from '../utils/repeat-escalation.js';
-import { callbackRiderFor } from '../utils/callback-rider.js';
+import { callbackRiderFor, prefetchRecentClosures, type RecentClosure } from '../utils/callback-rider.js';
 import { missedTransferLineFor } from '../utils/missed-transfers.js';
 import { getStatusNotice } from '../utils/status-notice.js';
 import { buildClosureTitle } from '../utils/closure-title.js';
@@ -542,6 +542,12 @@ export class AutotaskMcpServer {
         req.on('end', async () => {
           try {
             const parsed = JSON.parse(body || '{}');
+            // Call-back rider prefetch (utils/callback-rider.ts): starts now, runs
+            // alongside contact matching, scoped to this request only.
+            const recentClosures = prefetchRecentClosures({
+              recentNotes: (title, sinceIso) => this.autotaskService.searchRecentTicketNotesByTitle(title, sinceIso),
+              getTicket: (id) => this.autotaskService.getTicket(id),
+            });
 
             // Phase A (2026-06-11): spoken-name lock. When spoken names are
             // provided (and no contact_id), derive the candidate pool from the
@@ -782,7 +788,7 @@ export class AutotaskMcpServer {
                   res.writeHead(200, { 'Content-Type': 'application/json' });
                   if (verdict.status === 'locked') {
                     const c = verdict.contact;
-                    res.end(JSON.stringify(await this.lockedPayload({
+                    res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
                       contact: c, companyId: c.companyID ?? knownCompanyID,
                       match: verdict.match, spokenFirst, rider: await namesakeRider(),
                     })));
@@ -792,7 +798,7 @@ export class AutotaskMcpServer {
                       this.logger.info('Contact lock: sole candidate locked at verified company (S5)', { basis: (verdict as any).soleBasis,
                         company_id: knownCompanyID, contactId: soleA.id,
                       });
-                      res.end(JSON.stringify(await this.lockedPayload({
+                      res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
                         contact: soleA, companyId: soleA.companyID ?? knownCompanyID,
                         match: 'sole_candidate', spokenFirst, rider: await namesakeRider(),
                       })));
@@ -801,7 +807,7 @@ export class AutotaskMcpServer {
                       this.logger.info('Contact lock: phone tiebreak among same-name candidates', {
                         company_id: knownCompanyID, contactId: tb.id, count: verdict.count,
                       });
-                      res.end(JSON.stringify(await this.lockedPayload({
+                      res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
                         contact: tb, companyId: tb.companyID ?? knownCompanyID,
                         match: 'phone_tiebreak', spokenFirst, rider: await namesakeRider(),
                       })));
@@ -886,7 +892,7 @@ export class AutotaskMcpServer {
                             spokenCompany, companyId: co.id, poolSize: (pool || []).length, locked: Boolean(hit),
                           });
                           if (hit) {
-                            res.end(JSON.stringify(await this.lockedPayload({
+                            res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
                               contact: hit, companyId: hit.companyID ?? co.id, companyName: co.companyName ?? null,
                               match: 'spoken_company_exact', spokenFirst, rider: SPOKEN_COMPANY_SCOPE_RIDER,
                             })));
@@ -966,7 +972,7 @@ export class AutotaskMcpServer {
                         spokenCompany, via: cv.via, contactId: cand.contactId, companyId: cand.companyId,
                       });
                       res.writeHead(200, { 'Content-Type': 'application/json' });
-                      res.end(JSON.stringify(await this.lockedPayload({
+                      res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
                         contact: full, contactId: cand.contactId,
                         companyId: cand.companyId,
                         companyName: cand.companyId != null ? (byCompany.get(cand.companyId)?.name ?? null) : null,
@@ -1060,7 +1066,7 @@ export class AutotaskMcpServer {
                         companyIds, contactId: c.id, companyId: c.companyID, match: acrossPool.match,
                       });
                       res.writeHead(200, { 'Content-Type': 'application/json' });
-                      res.end(JSON.stringify(await this.lockedPayload({
+                      res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
                         contact: c, companyId: c.companyID ?? null,
                         match: acrossPool.match, spokenFirst,
                       })));
@@ -1105,7 +1111,7 @@ export class AutotaskMcpServer {
                 if (verdict.status === 'locked') {
                   const c = verdict.contact;
                   res.writeHead(200, { 'Content-Type': 'application/json' });
-                  res.end(JSON.stringify(await this.lockedPayload({
+                  res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
                     contact: c, companyId: c.companyID ?? companyID,
                     match: verdict.match, spokenFirst, rider: await namesakeRider(),
                   })));
@@ -1118,7 +1124,7 @@ export class AutotaskMcpServer {
                     this.logger.info('Contact lock: sole candidate locked at phone-verified company (S5)', { basis: (verdict as any).soleBasis,
                       companyID, contactId: soleB.id,
                     });
-                    res.end(JSON.stringify(await this.lockedPayload({
+                    res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
                       contact: soleB, companyId: soleB.companyID ?? companyID,
                       match: 'sole_candidate', spokenFirst, rider: await namesakeRider(),
                     })));
@@ -1129,7 +1135,7 @@ export class AutotaskMcpServer {
                     this.logger.info('Contact lock: phone tiebreak among same-name candidates', {
                       companyID, contactId: tbB.id, count: verdict.count,
                     });
-                    res.end(JSON.stringify(await this.lockedPayload({
+                    res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
                       contact: tbB, companyId: tbB.companyID ?? companyID,
                       match: 'phone_tiebreak', spokenFirst, rider: await namesakeRider(),
                     })));
@@ -1247,7 +1253,7 @@ export class AutotaskMcpServer {
             // unused on the ambiguous_company branch it is the only cure for.
             // match: 'id' rather than 'exact'/'fuzzy'; no name matching happened.
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(await this.lockedPayload({
+            res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
               contact, contactId, companyId: contact.companyID ?? null,
               match: 'id',
             })));
@@ -2392,17 +2398,15 @@ export class AutotaskMcpServer {
     match: string;
     spokenFirst?: string | null;
     rider?: string | null;
+    recentClosures?: Promise<RecentClosure[]>;
   }): Promise<Record<string, unknown>> {
     const c = opts.contact ?? {};
     const companyId = (opts.companyId ?? null) as number | null;
-    // Call-back rider (utils/callback-rider.ts): looked up alongside the company
-    // name; null on any failure, which leaves the lock exactly as before.
+    // Call-back rider (utils/callback-rider.ts): this request's prefetch, filtered
+    // to the locked contact; null on any failure, which leaves the lock as before.
     const [companyName, callback] = await Promise.all([
       opts.companyName !== undefined ? opts.companyName : this.companyNameOf(companyId),
-      callbackRiderFor({
-        searchTickets: (q) => this.autotaskService.searchTickets(q as any),
-        searchTicketNotes: (id) => this.autotaskService.searchTicketNotes(id),
-      }, c.id ?? opts.contactId ?? null),
+      callbackRiderFor(opts.recentClosures, c.id ?? opts.contactId ?? null),
     ]);
     if (callback) this.logger.info('Lock: call-back rider', { contactId: c.id ?? opts.contactId ?? null });
     const firstName = c.firstName ?? null;
