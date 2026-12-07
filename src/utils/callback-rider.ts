@@ -12,16 +12,29 @@
 // ago, is on ticket X. With it, "tech support" or "same thing" binds without a
 // second description, and anything different is still new work.
 //
-// Signal: an Ivy closure note ("Ivy Call Closure Update", written by
-// /call-closure) on one of this contact's own open tickets in the last 30
-// minutes. Durable in Autotask, so restarts lose nothing. Per contact, never
-// per company (the company-level trigger was rejected 2026-11-24).
+// Signal: an Ivy closure note ("Ivy Call Closure Update") written in the last
+// 30 minutes on one of this contact's own open tickets. Read from Autotask
+// inside each lock request; nothing is kept between calls (Brian, 2026-12-07:
+// each call stays independent).
 //
-// Fail-soft: any error, a slow lookup, or more than one ticket in the window
-// returns null and the lock is exactly what it was before.
+// Speed (v2, 2026-12-07): v1 ran a Tickets query (~1.0 s) after the contact was
+// known, adding ~0.4 s to the median lock. Now the lookup starts when the lock
+// request arrives, in parallel with contact matching: recent closure notes
+// across the tenant (a handful at most), then a GET of each of their tickets.
+// By the time a contact locks it is usually done; the lock waits at most 1.0 s
+// more. Filtering to the locked contact happens on that result, so another
+// caller's ticket is never in the answer. v1 also read only a ticket's first 25
+// notes, oldest first; the note query is now filtered by title and time.
+//
+// Per contact, never per company (the company-level trigger was rejected
+// 2026-11-24). Fail-soft: any error or timeout returns null and the lock is
+// exactly what it was before.
 
 export const CALLBACK_WINDOW_MINUTES = 30;
 export const CLOSURE_NOTE_TITLE = 'Ivy Call Closure Update';
+const WINDOW_MS = CALLBACK_WINDOW_MINUTES * 60_000;
+const CLOSED_STATUSES = new Set([5, 20]); // Complete, RMM Complete (CLOSED_TICKET_STATUSES)
+const MAX_TICKETS = 5;
 
 export interface RecentCallback {
   ticketId: number;
@@ -29,49 +42,64 @@ export interface RecentCallback {
   minutesAgo: number;
 }
 
-export interface CallbackDeps {
-  searchTickets(opts: Record<string, unknown>): Promise<any[]>;
-  searchTicketNotes(ticketId: number): Promise<any[]>;
+export interface RecentClosure {
+  ticketId: number;
+  ticketNumber: string;
+  contactID: number;
+  open: boolean;
+  at: number;
 }
 
-/** This contact's open ticket that an Ivy call closed onto in the window, or null. */
-export async function findRecentCallback(
-  deps: CallbackDeps,
-  contactId: number | null | undefined,
-  nowMs: number = Date.now(),
-): Promise<RecentCallback | null> {
-  const id = Number(contactId);
-  if (!Number.isFinite(id) || id <= 0) return null;
-  const sinceMs = nowMs - CALLBACK_WINDOW_MINUTES * 60_000;
+export interface CallbackDeps {
+  /** Ticket notes with this title created at or after sinceIso, any ticket. */
+  recentNotes(title: string, sinceIso: string): Promise<any[]>;
+  getTicket(ticketId: number): Promise<any>;
+}
 
-  const tickets = await deps.searchTickets({
-    contactID: id,
-    lastActivityAfter: new Date(sinceMs).toISOString(),
-    excludeClosed: true,
-    pageSize: 10,
-  });
-  const own = (tickets || []).filter(t => Number(t?.contactID) === id && Number(t?.id) > 0);
-  if (own.length === 0) return null;
-
-  const hits: RecentCallback[] = [];
-  for (const t of own.slice(0, 5)) {
-    const notes = await deps.searchTicketNotes(Number(t.id));
-    let latest = 0;
+/**
+ * Started when a lock request arrives, before the contact is known. Returns
+ * every ticket an Ivy call closed onto in the window, newest closure per
+ * ticket, with the ticket's contact and open state. [] on any failure.
+ */
+export async function prefetchRecentClosures(deps: CallbackDeps, nowMs: number = Date.now()): Promise<RecentClosure[]> {
+  try {
+    const sinceMs = nowMs - WINDOW_MS;
+    const notes = await deps.recentNotes(CLOSURE_NOTE_TITLE, new Date(sinceMs).toISOString());
+    const latest = new Map<number, number>();
     for (const n of notes || []) {
-      if (n?.title !== CLOSURE_NOTE_TITLE) continue;
+      const id = Number(n?.ticketID ?? n?.ticketId);
       const at = Date.parse(n?.createDateTime ?? '');
-      if (Number.isFinite(at) && at >= sinceMs && at <= nowMs && at > latest) latest = at;
+      if (!(id > 0) || !Number.isFinite(at) || at < sinceMs || at > nowMs || n?.title !== CLOSURE_NOTE_TITLE) continue;
+      if (at > (latest.get(id) ?? 0)) latest.set(id, at);
     }
-    if (latest) {
-      hits.push({
-        ticketId: Number(t.id),
-        ticketNumber: String(t.ticketNumber ?? ''),
-        minutesAgo: Math.max(1, Math.round((nowMs - latest) / 60_000)),
+    const ids = [...latest.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_TICKETS);
+    const tickets = await Promise.all(ids.map(([id]) => deps.getTicket(id).catch(() => null)));
+    const out: RecentClosure[] = [];
+    ids.forEach(([id, at], i) => {
+      const t = tickets[i];
+      if (!t || !t.ticketNumber) return;
+      out.push({
+        ticketId: id,
+        ticketNumber: String(t.ticketNumber),
+        contactID: Number(t.contactID),
+        open: !CLOSED_STATUSES.has(Number(t.status)),
+        at,
       });
-    }
+    });
+    return out;
+  } catch {
+    return [];
   }
-  // Two different tickets in half an hour: guessing is worse than asking.
-  return hits.length === 1 && hits[0].ticketNumber ? hits[0] : null;
+}
+
+/** This contact's one open ticket from the prefetch, or null. Two tickets: null. */
+export function pickCallback(closures: RecentClosure[], contactId: number | null | undefined, nowMs: number = Date.now()): RecentCallback | null {
+  const id = Number(contactId);
+  if (!(id > 0)) return null;
+  const mine = (closures || []).filter(c => c.contactID === id && c.open && nowMs - c.at <= WINDOW_MS && c.at <= nowMs);
+  if (mine.length !== 1) return null;
+  const c = mine[0];
+  return { ticketId: c.ticketId, ticketNumber: c.ticketNumber, minutesAgo: Math.max(1, Math.round((nowMs - c.at) / 60_000)) };
 }
 
 /** One instruction appended to the lock guidance. The ticket topic is never in it. */
@@ -84,21 +112,23 @@ export function callbackRider(hit: RecentCallback): string {
     `Something different is new work. Do not say the ticket's topic.`;
 }
 
-/** Lookup bounded by a timeout so a slow Autotask never delays the lock. */
+/** Waits for this request's prefetch at most timeoutMs more. */
 export async function callbackRiderFor(
-  deps: CallbackDeps,
+  prefetch: Promise<RecentClosure[]> | null | undefined,
   contactId: number | null | undefined,
-  timeoutMs = 1500,
-  nowMs: number = Date.now(),
+  timeoutMs = 1000,
+  nowMs?: number,
 ): Promise<string | null> {
+  if (!prefetch) return null;
   try {
-    const hit = await Promise.race([
-      findRecentCallback(deps, contactId, nowMs),
-      new Promise<null>(resolve => {
-        const t = setTimeout(() => resolve(null), timeoutMs);
+    const closures = await Promise.race([
+      prefetch,
+      new Promise<RecentClosure[]>(resolve => {
+        const t = setTimeout(() => resolve([]), timeoutMs);
         (t as any).unref?.();
       }),
     ]);
+    const hit = pickCallback(closures, contactId, nowMs ?? Date.now());
     return hit ? callbackRider(hit) : null;
   } catch {
     return null;

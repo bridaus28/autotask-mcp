@@ -1366,6 +1366,18 @@ export class AutotaskService {
   async searchTicketNotes(ticketId: number, opts?: AutotaskQueryOptionsExtended): Promise<AutotaskTicketNote[]> {
     return this.searchNotes('ticketId', ticketId, opts);
   }
+  /** Ticket notes with an exact title created at or after sinceIso, on any ticket (call-back rider). */
+  async searchRecentTicketNotesByTitle(title: string, sinceIso: string, pageSize = 25): Promise<AutotaskTicketNote[]> {
+    const client = await this.ensureClient();
+    const result = await (client as any).ticketNotes.list({
+      filter: [
+        { field: 'title', op: 'eq', value: title },
+        { field: 'createDateTime', op: 'gte', value: sinceIso },
+      ],
+      pageSize,
+    } as any);
+    return ((result.data as any[]) || []) as AutotaskTicketNote[];
+  }
   async createTicketNote(ticketId: number, note: Partial<AutotaskTicketNote>): Promise<number> {
     return this.createNote('ticketId', ticketId, note);
   }

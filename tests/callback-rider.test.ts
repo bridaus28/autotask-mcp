@@ -1,78 +1,91 @@
 /**
- * Call-back rider on a successful lock. 2026-12-03 (Brian).
+ * Call-back rider on a successful lock. 2026-12-03 (Brian); v2 2026-12-07.
  *
  * T20261201.0041: the caller rang three times in 19 minutes asking for tech
  * support; on the second and third calls Ivy asked what the issue was again.
- * The lock now tells her when this contact's last Ivy call, minutes ago, is on
- * one of their own open tickets.
+ * v2: each lock request prefetches recent Ivy closure notes and their tickets
+ * while the contact is being matched; nothing is kept between calls.
  */
 import {
-  findRecentCallback, callbackRider, callbackRiderFor,
+  prefetchRecentClosures, pickCallback, callbackRider, callbackRiderFor,
   CLOSURE_NOTE_TITLE, CALLBACK_WINDOW_MINUTES,
 } from '../src/utils/callback-rider';
 
 const NOW = Date.parse('2026-12-01T19:49:30Z'); // 11:49:30 PT, Penny's second call
-const iso = (minAgo: number) => new Date(NOW - minAgo * 60_000).toISOString();
+const MIN = 60_000;
+const iso = (minAgo: number) => new Date(NOW - minAgo * MIN).toISOString();
 const PENNY = 30684640;
+const COWORKER = 30684620;
 
-function deps(tickets: any[], notes: Record<number, any[]>) {
-  const calls = { tickets: [] as any[], notes: [] as number[] };
+const TICKETS: Record<number, any> = {
+  63774: { id: 63774, ticketNumber: 'T20261201.0041', contactID: PENNY, status: 8 },
+  63780: { id: 63780, ticketNumber: 'T20261201.0045', contactID: 30690000, status: 1 },
+};
+const note = (ticketID: number, minAgo: number, title = CLOSURE_NOTE_TITLE) => ({ ticketID, title, createDateTime: iso(minAgo) });
+
+function deps(notes: any[], tickets: Record<number, any> = TICKETS) {
+  const calls = { notes: [] as any[], gets: [] as number[] };
   return {
     calls,
-    searchTickets: async (q: any) => { calls.tickets.push(q); return tickets; },
-    searchTicketNotes: async (id: number) => { calls.notes.push(id); return notes[id] ?? []; },
+    recentNotes: async (title: string, since: string) => { calls.notes.push({ title, since }); return notes; },
+    getTicket: async (id: number) => { calls.gets.push(id); return tickets[id] ?? null; },
   };
 }
-const ticket = (id: number, number: string, contactID = PENNY) => ({ id, ticketNumber: number, contactID });
-const closure = (minAgo: number) => ({ title: CLOSURE_NOTE_TITLE, createDateTime: iso(minAgo) });
 
-describe('findRecentCallback', () => {
-  test('Penny 11:49: closure note 5 minutes ago on her own ticket', async () => {
-    const d = deps([ticket(63774, 'T20261201.0041')], { 63774: [closure(5)] });
-    expect(await findRecentCallback(d, PENNY, NOW))
-      .toEqual({ ticketId: 63774, ticketNumber: 'T20261201.0041', minutesAgo: 5 });
-    const q = d.calls.tickets[0];
-    expect(q.contactID).toBe(PENNY);
-    expect(q.excludeClosed).toBe(true);
-    expect(Date.parse(q.lastActivityAfter)).toBe(NOW - CALLBACK_WINDOW_MINUTES * 60_000);
+describe('prefetchRecentClosures', () => {
+  test('asks for closure notes in the window, then GETs each ticket once', async () => {
+    const d = deps([note(63774, 5), note(63774, 20), note(63780, 2)]);
+    const out = await prefetchRecentClosures(d, NOW);
+    expect(d.calls.notes).toEqual([{ title: CLOSURE_NOTE_TITLE, since: iso(CALLBACK_WINDOW_MINUTES) }]);
+    expect(d.calls.gets.sort()).toEqual([63774, 63780]);
+    expect(out.find(c => c.ticketId === 63774)).toMatchObject({ contactID: PENNY, open: true, at: NOW - 5 * MIN });
   });
 
-  test('closure note older than the window: no rider', async () => {
-    const d = deps([ticket(63774, 'T20261201.0041')], { 63774: [closure(31)] });
-    expect(await findRecentCallback(d, PENNY, NOW)).toBeNull();
+  test('no recent closures: no ticket GETs', async () => {
+    const d = deps([]);
+    expect(await prefetchRecentClosures(d, NOW)).toEqual([]);
+    expect(d.calls.gets).toEqual([]);
   });
 
-  test('recent activity that is not an Ivy closure (staff note, email): no rider', async () => {
-    const d = deps([ticket(63774, 'T20261201.0041')], {
-      63774: [{ title: 'Remote session', createDateTime: iso(3) }, closure(90)],
-    });
-    expect(await findRecentCallback(d, PENNY, NOW)).toBeNull();
+  test('ignores other titles and notes outside the window', async () => {
+    const d = deps([note(63774, 5, 'Caller details'), note(63780, 45)]);
+    expect(await prefetchRecentClosures(d, NOW)).toEqual([]);
+    expect(d.calls.gets).toEqual([]);
   });
 
-  test('a coworker ticket the search returns is ignored', async () => {
-    const d = deps([ticket(62731, 'T20261113.0048', 30684620)], { 62731: [closure(2)] });
-    expect(await findRecentCallback(d, PENNY, NOW)).toBeNull();
-    expect(d.calls.notes).toEqual([]);
+  test('notes query fails: []', async () => {
+    const bad = { recentNotes: async () => { throw new Error('429'); }, getTicket: async () => null };
+    expect(await prefetchRecentClosures(bad, NOW)).toEqual([]);
   });
 
-  test('two tickets closed onto in the window: ambiguous, no rider', async () => {
-    const d = deps(
-      [ticket(1, 'T20261116.0014'), ticket(2, 'T20261116.0015')],
-      { 1: [closure(10)], 2: [closure(4)] },
-    );
-    expect(await findRecentCallback(d, PENNY, NOW)).toBeNull();
+  test('one ticket GET fails: the rest still come back', async () => {
+    const d = {
+      recentNotes: async () => [note(63774, 5), note(63780, 2)],
+      getTicket: async (id: number) => { if (id === 63780) throw new Error('500'); return TICKETS[id]; },
+    };
+    expect((await prefetchRecentClosures(d, NOW)).map(c => c.ticketId)).toEqual([63774]);
   });
+});
 
-  test('latest closure note on the ticket sets the minutes', async () => {
-    const d = deps([ticket(63774, 'T20261201.0041')], { 63774: [closure(18), closure(6)] });
-    expect((await findRecentCallback(d, PENNY, NOW))?.minutesAgo).toBe(6);
+describe('pickCallback', () => {
+  const closures = [
+    { ticketId: 63774, ticketNumber: 'T20261201.0041', contactID: PENNY, open: true, at: NOW - 5 * MIN },
+    { ticketId: 63780, ticketNumber: 'T20261201.0045', contactID: 30690000, open: true, at: NOW - 2 * MIN },
+  ];
+  test("Penny 11:49: her own ticket from 5 minutes ago", () => {
+    expect(pickCallback(closures, PENNY, NOW)).toEqual({ ticketId: 63774, ticketNumber: 'T20261201.0041', minutesAgo: 5 });
   });
-
-  test('no contact, no lookup', async () => {
-    const d = deps([ticket(63774, 'T20261201.0041')], { 63774: [closure(5)] });
-    expect(await findRecentCallback(d, null, NOW)).toBeNull();
-    expect(await findRecentCallback(d, 0, NOW)).toBeNull();
-    expect(d.calls.tickets).toEqual([]);
+  test("another caller's ticket is never returned", () => {
+    expect(pickCallback(closures, COWORKER, NOW)).toBeNull();
+  });
+  test('completed since: no rider', () => {
+    expect(pickCallback([{ ...closures[0], open: false }], PENNY, NOW)).toBeNull();
+  });
+  test('two of her tickets in the window: ambiguous, no rider', () => {
+    expect(pickCallback([closures[0], { ...closures[0], ticketId: 63790, ticketNumber: 'T20261201.0050' }], PENNY, NOW)).toBeNull();
+  });
+  test('no contact: no rider', () => {
+    expect(pickCallback(closures, null, NOW)).toBeNull();
   });
 });
 
@@ -94,17 +107,19 @@ describe('callbackRider wording', () => {
   });
 });
 
-describe('callbackRiderFor fails soft', () => {
-  test('lookup error: null', async () => {
-    const bad = { searchTickets: async () => { throw new Error('429'); }, searchTicketNotes: async () => [] };
-    expect(await callbackRiderFor(bad, PENNY, 1500, NOW)).toBeNull();
+describe('callbackRiderFor', () => {
+  const ready = Promise.resolve([{ ticketId: 63774, ticketNumber: 'T20261201.0041', contactID: PENNY, open: true, at: NOW - 5 * MIN }]);
+  test('hit: rider text', async () => {
+    expect(await callbackRiderFor(ready, PENNY, 1000, NOW)).toContain('about 5 minutes ago');
   });
-  test('slow lookup: null at the timeout', async () => {
-    const slow = { searchTickets: () => new Promise<any[]>(r => setTimeout(() => r([]), 500)), searchTicketNotes: async () => [] };
+  test('no prefetch: null', async () => {
+    expect(await callbackRiderFor(undefined, PENNY, 1000, NOW)).toBeNull();
+  });
+  test('prefetch still running past the cap: null', async () => {
+    const slow = new Promise<any[]>(r => setTimeout(() => r([]), 500));
     expect(await callbackRiderFor(slow, PENNY, 20, NOW)).toBeNull();
   });
-  test('hit: rider text', async () => {
-    const d = deps([ticket(63774, 'T20261201.0041')], { 63774: [closure(5)] });
-    expect(await callbackRiderFor(d, PENNY, 1500, NOW)).toContain('about 5 minutes ago');
+  test('prefetch rejects: null', async () => {
+    expect(await callbackRiderFor(Promise.reject(new Error('x')), PENNY, 1000, NOW)).toBeNull();
   });
 });
