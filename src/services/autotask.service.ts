@@ -2155,6 +2155,18 @@ export class AutotaskService {
    * Resolve a single category by id. Hardcoded fast path for known IDs,
    * then cache, then bulk-load, then per-id GET fallback.
    */
+  private companyCategoryBulkFailed = false;
+
+  /** Startup warm-up: try the bulk category load once; remember a failure. */
+  async warmCompanyCategories(): Promise<void> {
+    if (this.companyCategoryBulkFailed) return;
+    try { await this.loadCompanyCategories(); }
+    catch (err) {
+      this.companyCategoryBulkFailed = true;
+      this.logger.info('Bulk CompanyCategories unavailable; categories load per id on first use', { err: (err as Error)?.message });
+    }
+  }
+
   async getCompanyCategory(id: number | null | undefined): Promise<{ id: number; name: string; isActive: boolean } | null> {
     if (id === null || id === undefined) return null;
     const numId = Number(id);
@@ -2170,12 +2182,17 @@ export class AutotaskService {
       return this.companyCategoryCache.get(numId) ?? null;
     }
 
-    // Try bulk load; if it works the cache is populated.
-    try {
-      const map = await this.loadCompanyCategories();
-      if (map.has(numId)) return map.get(numId) ?? null;
-    } catch (bulkErr) {
-      this.logger.warn('Bulk CompanyCategories load failed, falling back to per-id GET', { err: (bulkErr as Error)?.message });
+    // Try bulk load once per process; if it works the cache is populated. A
+    // failed bulk load is not retried per lookup (2026-12-08): each failed
+    // round of strategies cost ~3 s on every uncached id at call start.
+    if (!this.companyCategoryBulkFailed) {
+      try {
+        const map = await this.loadCompanyCategories();
+        if (map.has(numId)) return map.get(numId) ?? null;
+      } catch (bulkErr) {
+        this.companyCategoryBulkFailed = true;
+        this.logger.warn('Bulk CompanyCategories load failed, using per-id GET from now on', { err: (bulkErr as Error)?.message });
+      }
     }
 
     // Per-id GET fallback: works when bulk endpoints are blocked.
