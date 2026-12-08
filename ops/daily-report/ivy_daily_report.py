@@ -450,6 +450,7 @@ def main():
         e["first"] = e["first"] or when
         e["last"] = when
         e["conversation"] = c["id"]
+        e["ticket"] = c["ticket"] or e.get("ticket", "")
         e["on_other_contacts"] = max(e["on_other_contacts"], len(c["phone_contacts"]))
     people_per_phone = defaultdict(dict)
     for c in calls:
