@@ -202,10 +202,10 @@ def flag_detail(c):
         reviews.append({"label": failure_label(c), "serious": True, "why": c["term"]})
     turns = []
     for t in d.get("transcript") or []:
-        tools = [{"name": x.get("tool_name") or "", "args": _short(x.get("params_as_json") or "", 300)}
+        tools = [{"name": x.get("tool_name") or "", "args": _short(x.get("params_as_json") or "", 1000)}
                  for x in t.get("tool_calls") or []]
         results = [{"name": x.get("tool_name") or "", "error": bool(x.get("is_error")),
-                    "result": _short(x.get("result_value") or "", 400)} for x in t.get("tool_results") or []]
+                    "result": _short(x.get("result_value") or "", 2000)} for x in t.get("tool_results") or []]
         msg = (t.get("message") or "").strip()
         if not (msg or tools or results):
             continue
