@@ -2209,48 +2209,84 @@ export class AutotaskService {
    * string (e.g. "tomorrow at 8 AM Pacific") when closed; empty when open.
    * All time comparisons use America/Los_Angeles (Pacific, DST-aware).
    */
-  // Business-hours cache (2026-12-08). Status is still computed fresh from the
-  // clock on every call; only the Autotask reads are reused for BIZ_CACHE_MS.
-  private static readonly BIZ_CACHE_MS = 10 * 60 * 1000;
-  private bizLocCache: { loc: any; at: number } | null = null;
-  private bizHolidayCache: { key: string; holidays: any[]; at: number } | null = null;
+  // Business-hours snapshot (2026-12-08, Brian: load it once a day, never
+  // make a call wait). The internal location's hours and the holidays from
+  // yesterday through the next 15 days are loaded at startup and refreshed in
+  // the background after the Pacific date changes. Calls only read memory;
+  // open or closed is still decided from the clock on every call. A failed
+  // refresh keeps the previous snapshot. Only a cold start before the first
+  // load finishes waits on Autotask.
+  private bizSnapshot: { dateKey: string; loc: any; holidays: Map<string, string> } | null = null;
+  private bizLoading: Promise<void> | null = null;
+  private bizRefreshTimer: NodeJS.Timeout | null = null;
 
-  private async getBusinessLocationCached(client: any): Promise<any> {
-    const now = Date.now();
-    if (this.bizLocCache && now - this.bizLocCache.at < AutotaskService.BIZ_CACHE_MS) return this.bizLocCache.loc;
-    const locResult = await client.internalLocationWithBusinessHours.list({});
-    const locations = (locResult.data as any[]) || [];
-    if (locations.length === 0) {
-      throw new Error('No internal location configured in Autotask');
-    }
-    const loc = locations.find((l: any) => l.isDefault) || locations[0];
-    this.bizLocCache = { loc, at: now };
-    return loc;
+  private static ptDateKey(d: Date = new Date()): string {
+    // en-CA formats as YYYY-MM-DD
+    return d.toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
   }
 
-  private async getHolidaysTodayCached(client: any, holidaySetID: number, todayStart: string, todayEnd: string): Promise<any[]> {
-    const now = Date.now();
-    const key = `${holidaySetID}|${todayStart}`;
-    const c = this.bizHolidayCache;
-    if (c && c.key === key && now - c.at < AutotaskService.BIZ_CACHE_MS) return c.holidays;
-    // Array-form filter REQUIRED: autotask-node's object->array conversion keeps
-    // only the FIRST operator per field (Object.entries(value)[0]), silently
-    // dropping the lte bound -> every future holiday matched "today" (F37 bug,
-    // found 2026-07-18). Arrays pass through to the API untouched.
-    const holResult = await client.holidays.list({
-      filter: [
-        { op: 'eq',  field: 'holidaySetID', value: holidaySetID },
-        { op: 'gte', field: 'holidayDate',  value: todayStart },
-        { op: 'lte', field: 'holidayDate',  value: todayEnd },
-      ] as any
-    });
-    const holidays = (holResult.data as any[]) || [];
-    this.bizHolidayCache = { key, holidays, at: now };
-    return holidays;
+  private loadBusinessSnapshot(): Promise<void> {
+    if (this.bizLoading) return this.bizLoading;
+    this.bizLoading = (async () => {
+      const client = await this.ensureClient();
+      const locResult = await client.internalLocationWithBusinessHours.list({});
+      const locations = (locResult.data as any[]) || [];
+      if (locations.length === 0) {
+        throw new Error('No internal location configured in Autotask');
+      }
+      const loc = locations.find((l: any) => l.isDefault) || locations[0];
+      const holidays = new Map<string, string>();
+      const holidaySetID = loc.holidaySetID ?? null;
+      if (holidaySetID) {
+        const DAY = 24 * 60 * 60 * 1000;
+        const from = AutotaskService.ptDateKey(new Date(Date.now() - DAY));
+        const to   = AutotaskService.ptDateKey(new Date(Date.now() + 15 * DAY));
+        // Array-form filter REQUIRED: autotask-node's object->array conversion keeps
+        // only the FIRST operator per field (Object.entries(value)[0]), silently
+        // dropping the lte bound -> every future holiday matched "today" (F37 bug,
+        // found 2026-07-18). Arrays pass through to the API untouched.
+        const holResult = await client.holidays.list({
+          filter: [
+            { op: 'eq',  field: 'holidaySetID', value: holidaySetID },
+            { op: 'gte', field: 'holidayDate',  value: `${from}T00:00:00Z` },
+            { op: 'lte', field: 'holidayDate',  value: `${to}T23:59:59Z` },
+          ] as any
+        });
+        for (const h of (holResult.data as any[]) || []) {
+          if (h.holidayDate) holidays.set(String(h.holidayDate).substring(0, 10), h.holidayName || '');
+        }
+      }
+      this.bizSnapshot = { dateKey: AutotaskService.ptDateKey(), loc, holidays };
+      this.logger.info('Business hours snapshot loaded', { dateKey: this.bizSnapshot.dateKey, holidays: holidays.size });
+    })().finally(() => { this.bizLoading = null; });
+    return this.bizLoading;
+  }
+
+  /** Load now and refresh in the background whenever the Pacific date changes. */
+  startBusinessHoursRefresh(): void {
+    if (this.bizRefreshTimer) return;
+    const refresh = () => {
+      if (this.bizSnapshot && this.bizSnapshot.dateKey === AutotaskService.ptDateKey()) return;
+      this.loadBusinessSnapshot().catch((err) =>
+        this.logger.warn('Business hours snapshot refresh failed; keeping the previous one', { error: String(err) }));
+    };
+    refresh();
+    this.bizRefreshTimer = setInterval(refresh, 5 * 60 * 1000);
+    this.bizRefreshTimer.unref?.();
+  }
+
+  stopBusinessHoursRefresh(): void {
+    if (this.bizRefreshTimer) clearInterval(this.bizRefreshTimer);
+    this.bizRefreshTimer = null;
+  }
+
+  private async getBusinessSnapshot(): Promise<{ loc: any; holidays: Map<string, string> }> {
+    if (!this.bizSnapshot) await this.loadBusinessSnapshot();
+    return this.bizSnapshot!;
   }
 
   async getBusinessStatus(): Promise<{ business_status: string; holiday_name: string; next_open_text: string }> {
-    const client = await this.ensureClient();
+    const snap = await this.getBusinessSnapshot();
 
     // Current time in Pacific Time (DST-aware)
     const nowPT   = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }));
@@ -2264,25 +2300,21 @@ export class AutotaskService {
     const dayNames = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
     const todayKey = dayNames[dow];
 
-    // 1. Fetch primary internal location with business hours (cached: the
-    //    hours rarely change, and the live call cost ~2s on every transfer).
-    const loc               = await this.getBusinessLocationCached(client);
+    // 1. Primary internal location with business hours (daily snapshot).
+    const loc               = snap.loc;
     const holidaySetID      = loc.holidaySetID      ?? null;
     const noHoursOnHolidays = loc.noHoursOnHolidays ?? true;
 
     let businessStatus = 'open';
     let holidayName    = '';
 
-    // 2. Holiday check
+    // 2. Holiday check (daily snapshot).
     if (holidaySetID && noHoursOnHolidays) {
       const pad = (n: number) => String(n).padStart(2, '0');
-      const todayStart = `${year}-${pad(month)}-${pad(day)}T00:00:00Z`;
-      const todayEnd   = `${year}-${pad(month)}-${pad(day)}T23:59:59Z`;
-      // Holiday query and its F37 array-filter note: getHolidaysTodayCached.
-      const holidays = await this.getHolidaysTodayCached(client, holidaySetID, todayStart, todayEnd);
-      if (holidays.length > 0) {
+      const todayKey10 = `${year}-${pad(month)}-${pad(day)}`;
+      if (snap.holidays.has(todayKey10)) {
         businessStatus = 'closed_holiday';
-        holidayName    = holidays[0].holidayName || '';
+        holidayName    = snap.holidays.get(todayKey10) || '';
       }
     }
 
@@ -2321,7 +2353,7 @@ export class AutotaskService {
     // 5. Next-open text — when closed, compute the next business-day open time.
     let nextOpenText = '';
     if (businessStatus !== 'open') {
-      nextOpenText = await this.computeNextOpenText(loc, holidaySetID, noHoursOnHolidays, nowPT);
+      nextOpenText = this.computeNextOpenText(loc, holidaySetID, noHoursOnHolidays, nowPT, snap.holidays);
     }
 
     return { business_status: businessStatus, holiday_name: holidayName, next_open_text: nextOpenText };
@@ -2333,40 +2365,18 @@ export class AutotaskService {
    * like "today at 8 AM Pacific", "tomorrow at 8 AM Pacific", "Monday at 8 AM Pacific",
    * or "the next business day at 8 AM Pacific" for horizons beyond a week.
    */
-  private async computeNextOpenText(
+  private computeNextOpenText(
     loc: any,
     holidaySetID: number | null,
     noHoursOnHolidays: boolean,
     nowPT: Date,
-  ): Promise<string> {
+    snapshotHolidays: Map<string, string>,
+  ): string {
     const dayNames = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
     const pad = (n: number) => String(n).padStart(2, '0');
 
-    // Pre-fetch holidays in the 14-day window (single API call).
-    const holidayDates = new Set<string>();
-    if (holidaySetID && noHoursOnHolidays) {
-      const client = await this.ensureClient();
-      const startD = new Date(nowPT);
-      const endD   = new Date(nowPT);
-      endD.setDate(endD.getDate() + 14);
-      const fmt = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T00:00:00Z`;
-      try {
-        // Array-form filter: see F37 note in getBusinessStatus.
-        const holResult = await client.holidays.list({
-          filter: [
-            { op: 'eq',  field: 'holidaySetID', value: holidaySetID },
-            { op: 'gte', field: 'holidayDate',  value: fmt(startD) },
-            { op: 'lte', field: 'holidayDate',  value: fmt(endD) },
-          ] as any
-        });
-        for (const h of (holResult.data as any[]) || []) {
-          if (h.holidayDate) holidayDates.add(String(h.holidayDate).substring(0, 10));
-        }
-      } catch {
-        // If the holiday fetch fails, fall back to no holiday skipping —
-        // the caller still gets a plausible next-open line.
-      }
-    }
+    // Holidays come from the daily snapshot (covers the next 15 days).
+    const holidayDates = new Set<string>(holidaySetID && noHoursOnHolidays ? snapshotHolidays.keys() : []);
 
     const parseTime = (raw: string): { h: number; m: number } | null => {
       const m = raw?.match?.(/T(\d{2}):(\d{2})/);

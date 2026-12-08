@@ -414,6 +414,10 @@ export class AutotaskMcpServer {
     const host = this.envConfig?.transport?.host || '0.0.0.0';
     const isGatewayMode = this.envConfig?.auth?.mode === 'gateway';
 
+    // Business hours load at startup and refresh daily in the background, so
+    // no call waits on Autotask for them (2026-12-08).
+    this.autotaskService.startBusinessHoursRefresh();
+
     this.httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
       const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
 
@@ -2479,7 +2483,10 @@ export class AutotaskMcpServer {
     };
 
     // Reinitialize service with new credentials
+    const hadHoursRefresh = !!this.httpServer;
+    this.autotaskService.stopBusinessHoursRefresh();
     this.autotaskService = new AutotaskService(newConfig, this.logger);
+    if (hadHoursRefresh) this.autotaskService.startBusinessHoursRefresh();
     this.resourceHandler = new AutotaskResourceHandler(this.autotaskService, this.logger);
     this.toolHandler = new AutotaskToolHandler(this.autotaskService, this.logger);
     this.toolHandler.setServer(this.server);
