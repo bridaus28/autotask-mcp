@@ -128,10 +128,16 @@ describe('the labeled 25-row cap (BEC fires it on day one: 37 open)', () => {
     expect(out).not.toContain('most recent open tickets');
   });
 
-  it('explicit-status searches are never capped — the cap belongs to the open default only', async () => {
+  // Changed 2026-12-08 (Brian: no need to search all tickets): explicit-status
+  // searches are capped at the 25 newest too. A company's Complete tickets ran
+  // to ~9,000 characters that Ivy had to read before replying.
+  it('explicit-status searches are capped at the 25 newest, with a hint', async () => {
     const { handler } = makeHandler(tickets(40, 5));
     const out = text(await search(handler, { companyID: BEC, status: 5 }));
-    expect(out).toContain('"returned":40');
+    expect(out).toContain('"returned":25');
+    expect(out).toContain('25 most recent matching tickets');
+    expect(out).toContain('T20260821.0040');
+    expect(out).not.toContain('T20260821.0015');
   });
 });
 
