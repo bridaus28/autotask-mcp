@@ -283,6 +283,10 @@ ACCESS_RE = re.compile(r"pass ?word|passcode|reset|mfa|2fa|two.factor|multi.fact
                        r"verification code|locked out|lock(ed)? (me )?out|log ?in|sign.?in|"
                        r"account access|can.?t access|unlock", re.I)
 
+# A call about the caller's own phone (dead, new, eSIM): a new number that day is often borrowed.
+OWN_PHONE_RE = re.compile(r"\b(my|his|her|their)( own)?( new)? (cell ?phone|cell|i?phone|mobile( phone)?)\b|"
+                          r"\be-?sim\b|\bsim card\b|no (cell )?service", re.I)
+
 LINE_LABELS = {"mobile": "Mobile", "landline": "Landline", "fixedVoip": "Desk VoIP",
                "nonFixedVoip": "VoIP", "tollFree": "Toll-free"}
 
@@ -323,6 +327,8 @@ def advise(e):
         advice, field, reason = "check", "", "Check: access call (password, MFA, sign-in)"
     elif personal_id:
         advice, field, reason = "add", "", "Add: caller ID shows their name"
+    elif e.get("own_phone"):
+        advice, field, reason = "check", "", "Check: called about their own phone, likely borrowed"
     elif e["days"] >= 2:
         advice, field, reason = "add", "", f'Add: called from it on {e["days"]} days'
     else:
@@ -430,7 +436,7 @@ def main():
             "contact": c["name"], "calls": 0, "first": None, "last": None,
             "how": "name and company", "on_other_contacts": len(c["phone_contacts"]),
             "lookup_match": c["lookup_match"], "context": c["reason"] or c["title"], "conversation": c["id"],
-            "day_set": set(), "access": False,
+            "day_set": set(), "access": False, "own_phone": False,
         })
         e.update({"company_name": c["company_name"] or e.get("company_name", "")})
         e.update({"line_type": c["line_type"], "carrier": c["carrier"], "cnam": c["cnam"],
@@ -439,6 +445,7 @@ def main():
         e["calls"] += 1
         e["day_set"].add(pt_day(c["start"]))
         e["access"] = e["access"] or bool(ACCESS_RE.search(f'{c["reason"]} {c["title"]}'))
+        e["own_phone"] = e["own_phone"] or bool(OWN_PHONE_RE.search(f'{c["reason"]} {c["title"]}'))
         when = dt.datetime.fromtimestamp(c["start"], PT).strftime("%Y-%m-%d %H:%M")
         e["first"] = e["first"] or when
         e["last"] = when
@@ -460,7 +467,7 @@ def main():
         e.update(advise(e))
         if e["advice"] == "dont":
             continue  # a to-add list: numbers that should never go on a contact aren't shown
-        for k in ("last_name", "main_of", "company_name"):
+        for k in ("last_name", "main_of", "company_name", "own_phone"):
             del e[k]
         phones.append(e)
     phones.sort(key=lambda e: e["last"], reverse=True)
