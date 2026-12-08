@@ -2189,6 +2189,46 @@ export class AutotaskService {
    * string (e.g. "tomorrow at 8 AM Pacific") when closed; empty when open.
    * All time comparisons use America/Los_Angeles (Pacific, DST-aware).
    */
+  // Business-hours cache (2026-12-08). Status is still computed fresh from the
+  // clock on every call; only the Autotask reads are reused for BIZ_CACHE_MS.
+  private static readonly BIZ_CACHE_MS = 10 * 60 * 1000;
+  private bizLocCache: { loc: any; at: number } | null = null;
+  private bizHolidayCache: { key: string; holidays: any[]; at: number } | null = null;
+
+  private async getBusinessLocationCached(client: any): Promise<any> {
+    const now = Date.now();
+    if (this.bizLocCache && now - this.bizLocCache.at < AutotaskService.BIZ_CACHE_MS) return this.bizLocCache.loc;
+    const locResult = await client.internalLocationWithBusinessHours.list({});
+    const locations = (locResult.data as any[]) || [];
+    if (locations.length === 0) {
+      throw new Error('No internal location configured in Autotask');
+    }
+    const loc = locations.find((l: any) => l.isDefault) || locations[0];
+    this.bizLocCache = { loc, at: now };
+    return loc;
+  }
+
+  private async getHolidaysTodayCached(client: any, holidaySetID: number, todayStart: string, todayEnd: string): Promise<any[]> {
+    const now = Date.now();
+    const key = `${holidaySetID}|${todayStart}`;
+    const c = this.bizHolidayCache;
+    if (c && c.key === key && now - c.at < AutotaskService.BIZ_CACHE_MS) return c.holidays;
+    // Array-form filter REQUIRED: autotask-node's object->array conversion keeps
+    // only the FIRST operator per field (Object.entries(value)[0]), silently
+    // dropping the lte bound -> every future holiday matched "today" (F37 bug,
+    // found 2026-07-18). Arrays pass through to the API untouched.
+    const holResult = await client.holidays.list({
+      filter: [
+        { op: 'eq',  field: 'holidaySetID', value: holidaySetID },
+        { op: 'gte', field: 'holidayDate',  value: todayStart },
+        { op: 'lte', field: 'holidayDate',  value: todayEnd },
+      ] as any
+    });
+    const holidays = (holResult.data as any[]) || [];
+    this.bizHolidayCache = { key, holidays, at: now };
+    return holidays;
+  }
+
   async getBusinessStatus(): Promise<{ business_status: string; holiday_name: string; next_open_text: string }> {
     const client = await this.ensureClient();
 
@@ -2204,14 +2244,9 @@ export class AutotaskService {
     const dayNames = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
     const todayKey = dayNames[dow];
 
-    // 1. Fetch primary internal location with business hours
-    const locResult = await client.internalLocationWithBusinessHours.list({});
-    const locations = (locResult.data as any[]) || [];
-    if (locations.length === 0) {
-      throw new Error('No internal location configured in Autotask');
-    }
-
-    const loc               = locations.find((l: any) => l.isDefault) || locations[0];
+    // 1. Fetch primary internal location with business hours (cached: the
+    //    hours rarely change, and the live call cost ~2s on every transfer).
+    const loc               = await this.getBusinessLocationCached(client);
     const holidaySetID      = loc.holidaySetID      ?? null;
     const noHoursOnHolidays = loc.noHoursOnHolidays ?? true;
 
@@ -2223,18 +2258,8 @@ export class AutotaskService {
       const pad = (n: number) => String(n).padStart(2, '0');
       const todayStart = `${year}-${pad(month)}-${pad(day)}T00:00:00Z`;
       const todayEnd   = `${year}-${pad(month)}-${pad(day)}T23:59:59Z`;
-      // Array-form filter REQUIRED: autotask-node's object->array conversion keeps
-      // only the FIRST operator per field (Object.entries(value)[0]), silently
-      // dropping the lte bound -> every future holiday matched "today" (F37 bug,
-      // found 2026-07-18). Arrays pass through to the API untouched.
-      const holResult  = await client.holidays.list({
-        filter: [
-          { op: 'eq',  field: 'holidaySetID', value: holidaySetID },
-          { op: 'gte', field: 'holidayDate',  value: todayStart },
-          { op: 'lte', field: 'holidayDate',  value: todayEnd },
-        ] as any
-      });
-      const holidays = (holResult.data as any[]) || [];
+      // Holiday query and its F37 array-filter note: getHolidaysTodayCached.
+      const holidays = await this.getHolidaysTodayCached(client, holidaySetID, todayStart, todayEnd);
       if (holidays.length > 0) {
         businessStatus = 'closed_holiday';
         holidayName    = holidays[0].holidayName || '';
