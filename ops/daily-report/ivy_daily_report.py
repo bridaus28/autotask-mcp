@@ -100,6 +100,32 @@ def failure_label(c):
     return "Call failed"
 
 
+def locked_company(d):
+    """Company name from Ivy's last successful contact lock in the call, if any."""
+    name = ""
+    for t in d.get("transcript") or []:
+        for r in t.get("tool_results") or []:
+            if r.get("tool_name") != "autotask_lock_contact":
+                continue
+            try:
+                v = json.loads(r.get("result_value") or "{}")
+            except ValueError:
+                continue
+            if isinstance(v, dict) and v.get("status") == "locked" and v.get("company_name"):
+                name = v["company_name"]
+    return name
+
+
+CO_SUFFIX = re.compile(r"\b(INC|LLC|CORP|CORPORATION|CO|COMPANY|LTD|THE|GROUP|PC|LLP)\b")
+
+
+def cnam_is_company(cnam, company):
+    """Caller ID name is the company's name (carriers cut CNAM to 15 characters)."""
+    a = re.sub(r"[^A-Z0-9]", "", CO_SUFFIX.sub("", cnam.upper()))
+    b = re.sub(r"[^A-Z0-9]", "", CO_SUFFIX.sub("", company.upper()))
+    return len(a) >= 4 and len(b) >= 4 and (a.startswith(b) or b.startswith(a))
+
+
 def classify(d):
     md = d.get("metadata") or {}
     dv = (d.get("conversation_initiation_client_data") or {}).get("dynamic_variables") or {}
@@ -151,7 +177,7 @@ def classify(d):
         "line_type": dv.get("line_type") or "", "carrier": dv.get("line_type_carrier") or "",
         "cnam": (dv.get("caller_name_lookup") or "").strip(), "caller_type": dv.get("caller_type_lookup") or "",
         "last_name": (dv.get("confirmed_last_name") or "").strip(),
-        "on_file": on_file, "main_of": main_of or "",
+        "on_file": on_file, "main_of": main_of or "", "company_name": locked_company(d),
         "detail": d,
     }
 
@@ -278,29 +304,30 @@ def advise(e):
     personal_id = bool(last and len(last) > 2 and last in cnam)
     same_name = bool(e["also_called"]) and all(
         n.strip().lower() == e["contact"].strip().lower() for n in e["also_called"].split(","))
+    co_cnam = bool(cnam.strip()) and not personal_id and cnam_is_company(cnam, e.get("company_name", ""))
     if lt == "tollFree":
-        advice, field, reason = "dont", "", "Don't add: toll-free number, not a personal line"
+        advice, field, reason = "dont", "", "Toll-free"
     elif same_name and not (e["on_file_for"] and not e["main_of"]):
-        advice, field, reason = "merge", "", (f'Duplicate contact: another {e["contact"]} record called from this number. '
-                                              "Merge the two in Autotask")
+        advice, field, reason = "merge", "", f'Duplicate contact: merge with the other {e["contact"]}'
     elif e["on_file_for"] and not e["main_of"]:
-        advice, field, reason = "dont", "", "Don't add: shared number already on other contacts"
+        advice, field, reason = "dont", "", "Already on other contacts"
+    elif e["main_of"]:
+        advice, field, reason = "dont", "", "Company main number"
+    elif co_cnam:
+        # Caller ID is the company's name: a company line (rollover, second main, front desk).
+        advice, field, reason = "company", "company.alternatePhone1", "Company line: caller ID shows the company"
     elif e["also_called"]:
         # Several people call from it and Autotask has it nowhere: a company line we don't know yet.
-        advice, field, reason = "company", "", (f'Unknown shared line: {e["also_called"]} also called from it, and it is on no '
-                                                "contact or company. Likely a company line: add it to the company, not a contact")
-    elif e["main_of"]:
-        advice, field, reason = "dont", "", "Don't add: company main number, it stays on the company so Ivy asks who's calling"
+        advice, field, reason = "company", "company.alternatePhone1", f'Company line: {e["also_called"]} also call from it'
     elif e["access"]:
-        advice, field, reason = "check", "", "Check first: the call was about access (password, MFA, sign-in), so confirm with them before trusting it"
+        advice, field, reason = "check", "", "Check: access call (password, MFA, sign-in)"
     elif personal_id:
         advice, field, reason = "add", "", "Add: caller ID shows their name"
     elif e["days"] >= 2:
-        advice, field, reason = "add", "", f'Add: they called from it on {e["days"]} different days'
+        advice, field, reason = "add", "", f'Add: called from it on {e["days"]} days'
     else:
-        shown = ("caller ID is blank" if not cnam.strip() else
-                 f'caller ID shows "{e["cnam"].strip().title()}", not their name')
-        advice, field, reason = "check", "", f"Check first: only one day of calls and {shown}, so nothing confirms it's theirs"
+        shown = "caller ID blank" if not cnam.strip() else f'caller ID "{e["cnam"].strip().title()}"'
+        advice, field, reason = "check", "", f"Check: one day of calls, {shown}"
     # Which field it belongs in, whatever the advice.
     if advice in ("add", "check") and not e["main_of"]:
         field = ("mobilePhone" if lt == "mobile" else
@@ -405,6 +432,7 @@ def main():
             "lookup_match": c["lookup_match"], "context": c["reason"] or c["title"], "conversation": c["id"],
             "day_set": set(), "access": False,
         })
+        e.update({"company_name": c["company_name"] or e.get("company_name", "")})
         e.update({"line_type": c["line_type"], "carrier": c["carrier"], "cnam": c["cnam"],
                   "caller_type": c["caller_type"], "last_name": c["last_name"], "lookup_match": c["lookup_match"],
                   "on_file": c["on_file"], "main_of": c["main_of"]})
@@ -432,7 +460,7 @@ def main():
         e.update(advise(e))
         if e["advice"] == "dont":
             continue  # a to-add list: numbers that should never go on a contact aren't shown
-        for k in ("last_name", "main_of"):
+        for k in ("last_name", "main_of", "company_name"):
             del e[k]
         phones.append(e)
     phones.sort(key=lambda e: e["last"], reverse=True)
