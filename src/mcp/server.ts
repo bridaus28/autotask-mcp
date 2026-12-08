@@ -544,6 +544,13 @@ export class AutotaskMcpServer {
         let body = '';
         req.on('data', (chunk) => { body += chunk; });
         req.on('end', async () => {
+          // One timing line per request (2026-12-08); see /phone-lookup.
+          const timing = { start: Date.now(), steps: {} as Record<string, number> };
+          const timed = async <T>(step: string, p: Promise<T>): Promise<T> => {
+            const t0 = Date.now();
+            try { return await p; } finally { timing.steps[step] = (timing.steps[step] || 0) + Date.now() - t0; }
+          };
+          const lockedPayload = (opts: Parameters<AutotaskMcpServer['lockedPayload']>[0]) => timed('payload', this.lockedPayload(opts));
           try {
             const parsed = JSON.parse(body || '{}');
             // Call-back rider prefetch (utils/callback-rider.ts): starts now, runs
@@ -584,10 +591,10 @@ export class AutotaskMcpServer {
             let placeholderVouchedByPool = false;
             if (!parsed.contact_id && isPlaceholderSpokenName(spokenFirst, spokenLast) && callerPhone) {
               try {
-                const pc = await this.autotaskService.searchContacts({ phone: callerPhone }) as PoolContact[];
+                const pc = await timed('phoneContacts', this.autotaskService.searchContacts({ phone: callerPhone })) as PoolContact[];
                 const cid0 = [...new Set((pc || []).map(c => c.companyID).filter((x): x is number => x != null))];
                 if (cid0.length === 1) {
-                  const pool0 = await this.autotaskService.searchContacts({ companyID: cid0[0], pageSize: 200 } as any) as PoolContact[];
+                  const pool0 = await timed('pool', this.autotaskService.searchContacts({ companyID: cid0[0], pageSize: 200 } as any)) as PoolContact[];
                   const v0 = matchSpokenName(pool0 || [], spokenFirst, spokenLast);
                   placeholderVouchedByPool = v0.status === 'locked' || (v0.status === 'candidates' && v0.count >= 1);
                 }
@@ -643,14 +650,14 @@ export class AutotaskMcpServer {
             if (!parsed.contact_id && spokenFirst && spokenLast && priorIdenticalAttempts === 0) {
               let techHit: RosterTech | null = null;
               try {
-                techHit = spokenNameMatchesTech(spokenFirst, spokenLast, await this.getTechRoster());
+                techHit = spokenNameMatchesTech(spokenFirst, spokenLast, await timed('roster', this.getTechRoster()));
               } catch { techHit = null; }
               if (techHit && callerPhone) {
                 try {
-                  const pcT = await this.autotaskService.searchContacts({ phone: callerPhone }) as PoolContact[];
+                  const pcT = await timed('phoneContacts', this.autotaskService.searchContacts({ phone: callerPhone })) as PoolContact[];
                   const cidT = [...new Set((pcT || []).map(c => c.companyID).filter((x): x is number => x != null))];
                   if (cidT.length === 1) {
-                    const poolT = await this.autotaskService.searchContacts({ companyID: cidT[0], pageSize: 200 } as any) as PoolContact[];
+                    const poolT = await timed('pool', this.autotaskService.searchContacts({ companyID: cidT[0], pageSize: 200 } as any)) as PoolContact[];
                     const vT = matchSpokenName(poolT || [], spokenFirst, spokenLast);
                     // Vouch requires a REAL full-name lock, unlike the placeholder
                     // guard's looser shape. Proven live 2026-08-17 (acceptance A1):
@@ -718,7 +725,7 @@ export class AutotaskMcpServer {
               // asking for a teammate ("<staff first name> with <company>", 2026-11-12).
               if (spokenCompany) return null;
               try {
-                const t = loneFirstTechMatch(spokenFirst, spokenLast, await this.getTechRoster());
+                const t = loneFirstTechMatch(spokenFirst, spokenLast, await timed('roster', this.getTechRoster()));
                 return t ? targetOrSelfGuidance(String(t.firstName || spokenFirst)) : null;
               } catch { return null; }
             };
@@ -728,7 +735,7 @@ export class AutotaskMcpServer {
             const namesakeRider = async (): Promise<string | null> => {
               if (parsed.contact_id || !spokenFirst || spokenLast) return null;
               try {
-                const t = loneFirstTechMatch(spokenFirst, spokenLast, await this.getTechRoster());
+                const t = loneFirstTechMatch(spokenFirst, spokenLast, await timed('roster', this.getTechRoster()));
                 return t ? techNamesakeRider(String(t.firstName || spokenFirst)) : null;
               } catch { return null; }
             };
@@ -784,7 +791,7 @@ export class AutotaskMcpServer {
                   });
                 }
                 if (companyIdUsable) {
-                  const pool = await this.autotaskService.searchContacts({ companyID: knownCompanyID, pageSize: 200 } as any) as PoolContact[];
+                  const pool = await timed('pool', this.autotaskService.searchContacts({ companyID: knownCompanyID, pageSize: 200 } as any)) as PoolContact[];
                   const verdict = matchSpokenName(pool || [], spokenFirst, effectiveLast);
                   this.logger.info('Contact lock: resolved within a caller-supplied company', {
                     company_id: knownCompanyID, poolSize: (pool || []).length, verdict: verdict.status,
@@ -792,9 +799,9 @@ export class AutotaskMcpServer {
                   res.writeHead(200, { 'Content-Type': 'application/json' });
                   if (verdict.status === 'locked') {
                     const c = verdict.contact;
-                    res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
+                    res.end(JSON.stringify(await lockedPayload({ recentClosures,
                       contact: c, companyId: c.companyID ?? knownCompanyID,
-                      match: verdict.match, spokenFirst, rider: await namesakeRider(),
+                      match: verdict.match, spokenFirst, rider: await timed('rider', namesakeRider()),
                     })));
                   } else if (verdict.status === 'candidates') {
                     const soleA = soleCandidateLock(verdict);
@@ -802,18 +809,18 @@ export class AutotaskMcpServer {
                       this.logger.info('Contact lock: sole candidate locked at verified company (S5)', { basis: (verdict as any).soleBasis,
                         company_id: knownCompanyID, contactId: soleA.id,
                       });
-                      res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
+                      res.end(JSON.stringify(await lockedPayload({ recentClosures,
                         contact: soleA, companyId: soleA.companyID ?? knownCompanyID,
-                        match: 'sole_candidate', spokenFirst, rider: await namesakeRider(),
+                        match: 'sole_candidate', spokenFirst, rider: await timed('rider', namesakeRider()),
                       })));
                     } else if (phoneTiebreak(verdict, callerPhone)) {
                       const tb = phoneTiebreak(verdict, callerPhone)!;
                       this.logger.info('Contact lock: phone tiebreak among same-name candidates', {
                         company_id: knownCompanyID, contactId: tb.id, count: verdict.count,
                       });
-                      res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
+                      res.end(JSON.stringify(await lockedPayload({ recentClosures,
                         contact: tb, companyId: tb.companyID ?? knownCompanyID,
-                        match: 'phone_tiebreak', spokenFirst, rider: await namesakeRider(),
+                        match: 'phone_tiebreak', spokenFirst, rider: await timed('rider', namesakeRider()),
                       })));
                     } else if (orgShapedLast) {
                       res.end(JSON.stringify({ status: 'candidates', count: verdict.count, company_id: knownCompanyID, guidance: ORG_SURNAME_GUIDANCE }));
@@ -846,7 +853,7 @@ export class AutotaskMcpServer {
                   res.end(JSON.stringify({ status: 'no_verdict', guidance: 'caller_phone missing; proceed with the standard contact search flow.' }));
                   return;
                 }
-                const resolved = await resolvePhoneAccount(this.autotaskService, callerPhone);
+                const resolved = await timed('phoneAccount', resolvePhoneAccount(this.autotaskService, callerPhone));
                 const phoneContacts = resolved.pool;
                 const companyIds = resolved.companyIds;
                 if (resolved.via === 'company_main_phone') {
@@ -875,12 +882,12 @@ export class AutotaskMcpServer {
                     if (spokenFirst && effectiveLast) {
                       try {
                         const word = companySearchWord(spokenCompany);
-                        const fetched = word ? await this.autotaskService.searchCompanies({ searchTerm: word, isActive: true, pageSize: 200 } as any) : [];
+                        const fetched = word ? await timed('companySearch', this.autotaskService.searchCompanies({ searchTerm: word, isActive: true, pageSize: 200 } as any)) : [];
                         // A full page means the list may be cut short, so "exactly one" cannot be trusted.
                         const rows = (fetched || []).length >= 200 ? [] : (fetched || []);
                         let residentialValue: string | null = null;
                         try {
-                          const vals = await this.picklistCache.getPicklistValues('Companies', 'classification');
+                          const vals = await timed('classification', this.picklistCache.getPicklistValues('Companies', 'classification'));
                           residentialValue = vals.find(v => String(v.label).toLowerCase() === 'residential')?.value ?? null;
                         } catch { residentialValue = null; }
                         const co = pickSpokenCompany((rows || []).map((r: any) => ({
@@ -890,13 +897,13 @@ export class AutotaskMcpServer {
                           isResidential: residentialValue == null || String(r.classification) === String(residentialValue),
                         })), spokenCompany);
                         if (co) {
-                          const pool = await this.autotaskService.searchContacts({ companyID: co.id, pageSize: 200 } as any) as PoolContact[];
+                          const pool = await timed('pool', this.autotaskService.searchContacts({ companyID: co.id, pageSize: 200 } as any)) as PoolContact[];
                           const hit = exactFullNameLock(pool || [], spokenFirst, effectiveLast);
                           this.logger.info('Contact lock: unknown phone, spoken company', {
                             spokenCompany, companyId: co.id, poolSize: (pool || []).length, locked: Boolean(hit),
                           });
                           if (hit) {
-                            res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
+                            res.end(JSON.stringify(await lockedPayload({ recentClosures,
                               contact: hit, companyId: hit.companyID ?? co.id, companyName: co.companyName ?? null,
                               match: 'spoken_company_exact', spokenFirst, rider: SPOKEN_COMPANY_SCOPE_RIDER,
                             })));
@@ -951,11 +958,11 @@ export class AutotaskMcpServer {
                     const byCompany = new Map<number, { name: string | null; classification: string | null }>();
                     await Promise.all([...new Set(companyIds)].map(async (cid) => {
                       try {
-                        const co = await this.autotaskService.getCompany(cid);
+                        const co = await timed('company', this.autotaskService.getCompany(cid));
                         if (!co) return;
                         let label: string | null = null;
                         try {
-                          const vals = await this.picklistCache.getPicklistValues('Companies', 'classification');
+                          const vals = await timed('classification', this.picklistCache.getPicklistValues('Companies', 'classification'));
                           label = vals.find(v => String(v.value) === String((co as any).classification))?.label ?? null;
                         } catch { /* classification is optional for matching */ }
                         byCompany.set(cid, { name: co.companyName ?? null, classification: label });
@@ -976,7 +983,7 @@ export class AutotaskMcpServer {
                         spokenCompany, via: cv.via, contactId: cand.contactId, companyId: cand.companyId,
                       });
                       res.writeHead(200, { 'Content-Type': 'application/json' });
-                      res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
+                      res.end(JSON.stringify(await lockedPayload({ recentClosures,
                         contact: full, contactId: cand.contactId,
                         companyId: cand.companyId,
                         companyName: cand.companyId != null ? (byCompany.get(cand.companyId)?.name ?? null) : null,
@@ -1070,7 +1077,7 @@ export class AutotaskMcpServer {
                         companyIds, contactId: c.id, companyId: c.companyID, match: acrossPool.match,
                       });
                       res.writeHead(200, { 'Content-Type': 'application/json' });
-                      res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
+                      res.end(JSON.stringify(await lockedPayload({ recentClosures,
                         contact: c, companyId: c.companyID ?? null,
                         match: acrossPool.match, spokenFirst,
                       })));
@@ -1109,15 +1116,15 @@ export class AutotaskMcpServer {
                   return;
                 }
 
-                let pool = await this.autotaskService.searchContacts({ companyID, pageSize: 200 } as any) as PoolContact[];
+                let pool = await timed('pool', this.autotaskService.searchContacts({ companyID, pageSize: 200 } as any)) as PoolContact[];
                 if (!pool || pool.length === 0) pool = phoneContacts;
                 const verdict = matchSpokenName(pool, spokenFirst, effectiveLast);
                 if (verdict.status === 'locked') {
                   const c = verdict.contact;
                   res.writeHead(200, { 'Content-Type': 'application/json' });
-                  res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
+                  res.end(JSON.stringify(await lockedPayload({ recentClosures,
                     contact: c, companyId: c.companyID ?? companyID,
-                    match: verdict.match, spokenFirst, rider: await namesakeRider(),
+                    match: verdict.match, spokenFirst, rider: await timed('rider', namesakeRider()),
                   })));
                   return;
                 }
@@ -1128,9 +1135,9 @@ export class AutotaskMcpServer {
                     this.logger.info('Contact lock: sole candidate locked at phone-verified company (S5)', { basis: (verdict as any).soleBasis,
                       companyID, contactId: soleB.id,
                     });
-                    res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
+                    res.end(JSON.stringify(await lockedPayload({ recentClosures,
                       contact: soleB, companyId: soleB.companyID ?? companyID,
-                      match: 'sole_candidate', spokenFirst, rider: await namesakeRider(),
+                      match: 'sole_candidate', spokenFirst, rider: await timed('rider', namesakeRider()),
                     })));
                     return;
                   }
@@ -1139,9 +1146,9 @@ export class AutotaskMcpServer {
                     this.logger.info('Contact lock: phone tiebreak among same-name candidates', {
                       companyID, contactId: tbB.id, count: verdict.count,
                     });
-                    res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
+                    res.end(JSON.stringify(await lockedPayload({ recentClosures,
                       contact: tbB, companyId: tbB.companyID ?? companyID,
-                      match: 'phone_tiebreak', spokenFirst, rider: await namesakeRider(),
+                      match: 'phone_tiebreak', spokenFirst, rider: await timed('rider', namesakeRider()),
                     })));
                     return;
                   }
@@ -1216,7 +1223,7 @@ export class AutotaskMcpServer {
 
             let contact;
             try {
-              contact = await this.autotaskService.getContact(contactId);
+              contact = await timed('contact', this.autotaskService.getContact(contactId));
             } catch (lookupErr) {
               // Autotask SDK throws on 404 for missing contacts. Translate
               // to a clean 404 with a helpful error rather than bubbling up
@@ -1257,7 +1264,7 @@ export class AutotaskMcpServer {
             // unused on the ambiguous_company branch it is the only cure for.
             // match: 'id' rather than 'exact'/'fuzzy'; no name matching happened.
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(await this.lockedPayload({ recentClosures,
+            res.end(JSON.stringify(await lockedPayload({ recentClosures,
               contact, contactId, companyId: contact.companyID ?? null,
               match: 'id',
             })));
@@ -1267,6 +1274,9 @@ export class AutotaskMcpServer {
               res.writeHead(500, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ error: 'Internal error' }));
             }
+          }
+          finally {
+            this.logger.info('contact-lock timing', { totalMs: Date.now() - timing.start, steps: timing.steps });
           }
         });
         return;
@@ -1349,6 +1359,14 @@ export class AutotaskMcpServer {
         let body = '';
         req.on('data', (chunk) => { body += chunk; });
         req.on('end', async () => {
+          // One timing line per request (2026-12-08): step durations in ms, to
+          // find where start-of-call lookups spend their time. Parallel steps
+          // each report their own duration; repeated steps are summed.
+          const timing = { start: Date.now(), steps: {} as Record<string, number> };
+          const timed = async <T>(step: string, p: Promise<T>): Promise<T> => {
+            const t0 = Date.now();
+            try { return await p; } finally { timing.steps[step] = (timing.steps[step] || 0) + Date.now() - t0; }
+          };
           try {
             const parsed = JSON.parse(body || '{}');
             const phone = String(parsed.phone || '').trim();
@@ -1369,7 +1387,7 @@ export class AutotaskMcpServer {
             }
 
             // ── 1. Always start with contact search ──────────────────────────
-            const contacts = await this.autotaskService.searchContacts({ phone });
+            const contacts = await timed('contacts', this.autotaskService.searchContacts({ phone }));
 
             const contactOut = (c: any) => ({
               id:             c.id,
@@ -1387,7 +1405,7 @@ export class AutotaskMcpServer {
                 return { label: null as string | null, isManaged: false };
               }
               try {
-                const values = await this.picklistCache.getPicklistValues('Companies', 'classification');
+                const values = await timed('classification', this.picklistCache.getPicklistValues('Companies', 'classification'));
                 const match = values.find(v => String(v.value) === String(classificationId));
                 const label = match?.label ?? null;
                 // Autotask labels include suffix (e.g. "Silver Managed Service"), so match by token.
@@ -1406,7 +1424,7 @@ export class AutotaskMcpServer {
                 return { id: null as number | null, name: null as string | null };
               }
               try {
-                const cat = await this.autotaskService.getCompanyCategory(categoryId);
+                const cat = await timed('category', this.autotaskService.getCompanyCategory(categoryId));
                 return { id: cat?.id ?? Number(categoryId), name: cat?.name ?? null };
               } catch (e) {
                 this.logger.warn('CompanyCategory resolution failed', { categoryId, err: (e as Error)?.message });
@@ -1416,7 +1434,7 @@ export class AutotaskMcpServer {
 
             // Build enriched company block for a given companyID.
             const buildCompanyBlock = async (companyID: number) => {
-              const company = await this.autotaskService.getCompany(companyID);
+              const company = await timed('company', this.autotaskService.getCompany(companyID));
               if (!company) return null;
               const cls = await resolveClassification((company as any).classification);
               const cat = await resolveCategory((company as any).companyCategoryID);
@@ -1472,10 +1490,10 @@ export class AutotaskMcpServer {
                 //   RD Rubber        110 in 90d / 96 complete / 14 open -> 2 surfaced
                 // /phone-lookup measured at 2.3s for the busiest of these against a
                 // 7s LOOKUP_BUDGET_MS, so the full page is affordable.
-                const tickets = await this.autotaskService.searchTickets({
+                const tickets = await timed('tickets', this.autotaskService.searchTickets({
                   companyId: companyID,
                   lastActivityAfter: ninetyDaysAgo,
-                } as any);
+                } as any));
 
                 const callerFacing = tickets
                   .filter(t => t.status !== 5)
@@ -1505,7 +1523,7 @@ export class AutotaskMcpServer {
                 // Resolve status labels (one picklist lookup, cached)
                 let statusMap: Map<string, string> = new Map();
                 try {
-                  const statusValues = await this.picklistCache.getTicketStatuses();
+                  const statusValues = await timed('statuses', this.picklistCache.getTicketStatuses());
                   statusMap = new Map(statusValues.map(s => [String(s.value), s.label]));
                 } catch (e) {
                   this.logger.warn('Ticket status picklist resolution failed', { err: (e as Error)?.message });
@@ -1516,7 +1534,7 @@ export class AutotaskMcpServer {
                   openTickets.map((t: any) => t.assignedResourceID).filter((id: any) => id)
                 ));
                 const assigneeNames: Map<number, string> = new Map();
-                await Promise.all(assigneeIds.map(async (id: number) => {
+                await timed('assignees', Promise.all(assigneeIds.map(async (id: number) => {
                   try {
                     const r = await this.autotaskService.getResource(id);
                     if (r) {
@@ -1526,7 +1544,7 @@ export class AutotaskMcpServer {
                   } catch (e) {
                     this.logger.warn('Resource lookup failed', { id, err: (e as Error)?.message });
                   }
-                }));
+                })));
 
                 return {
                   items: openTickets.map((t: any) => ({
@@ -1550,7 +1568,7 @@ export class AutotaskMcpServer {
 
             // Case 5: no contact match → fall through to company main-phone search
             if (contacts.length === 0) {
-              const companies = await this.autotaskService.searchCompanies({ phone });
+              const companies = await timed('companyPhone', this.autotaskService.searchCompanies({ phone }));
               if (companies.length === 0) {
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({
@@ -1594,7 +1612,7 @@ export class AutotaskMcpServer {
               const companyBlocks = await Promise.all(
                 uniqueCompanyIDs.map(async (cid) => {
                   try {
-                    const c = await this.autotaskService.getCompany(cid);
+                    const c = await timed('company', this.autotaskService.getCompany(cid));
                     if (!c) return null;
                     const cls = await resolveClassification((c as any).classification);
                     return { id: cid, name: c.companyName ?? null, classification: cls.label };
@@ -1653,6 +1671,8 @@ export class AutotaskMcpServer {
               res.writeHead(500, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ error: 'Internal error' }));
             }
+          } finally {
+            this.logger.info('phone-lookup timing', { totalMs: Date.now() - timing.start, steps: timing.steps });
           }
         });
         return;
