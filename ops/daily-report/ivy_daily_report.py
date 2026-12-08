@@ -355,6 +355,7 @@ def main():
     out_dir = os.environ.get("OUT_DIR", "out")
     os.makedirs(out_dir, exist_ok=True)
     built = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    now_pt = dt.datetime.now(PT)  # a day not over yet is marked partial, with the time it was read
 
     calls = [classify(d) for d in fetch_conversations(ekey, start, end + dt.timedelta(days=1))]
     closures = read_closures()
@@ -391,6 +392,9 @@ def main():
             "flagged": sum(bool(c["flags"]) for c in real),
             "serious_flags": sum(bool(set(c["flags"]) & SERIOUS) for c in real),
         }
+        if day >= now_pt.date():
+            row["partial"] = True
+            row["as_of"] = now_pt.strftime("%-I:%M %p")
         cl = closures.get(day.isoformat())
         if cl:
             row.update(cl)
