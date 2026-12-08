@@ -2146,9 +2146,13 @@ export class AutotaskService {
    * routing. Used as a fast path AND as a fallback when the API user lacks
    * query permission on CompanyCategories. Add new IDs here as they appear.
    */
+  // Full tenant list, verified against Autotask 2026-12-08 (StackJack
+  // at_list_company_categories): Residential is id 100, not 3, so every
+  // residential company missed this fast path and paid a live lookup.
   private static readonly HARDCODED_CATEGORY_NAMES: Record<number, string> = {
     1: 'Commercial',
-    3: 'Residential',
+    2: 'Standard (non-editable)',
+    100: 'Residential',
   };
 
   /**
