@@ -1386,6 +1386,17 @@ export class AutotaskService {
   async searchTicketNotes(ticketId: number, opts?: AutotaskQueryOptionsExtended): Promise<AutotaskTicketNote[]> {
     return this.searchNotes('ticketId', ticketId, opts);
   }
+  /** Tickets by id in one query (call-back rider). Max 25 ids. */
+  async getTicketsByIds(ids: number[]): Promise<AutotaskTicket[]> {
+    const clean = [...new Set(ids.map(Number).filter(n => n > 0))].slice(0, 25);
+    if (clean.length === 0) return [];
+    const client = await this.ensureClient();
+    const result = await client.tickets.list({
+      filter: [{ field: 'id', op: 'in', value: clean }],
+      pageSize: clean.length,
+    } as any);
+    return ((result.data as any[]) || []) as AutotaskTicket[];
+  }
   /** Ticket notes with an exact title created at or after sinceIso, on any ticket (call-back rider). */
   async searchRecentTicketNotesByTitle(title: string, sinceIso: string, pageSize = 25): Promise<AutotaskTicketNote[]> {
     const client = await this.ensureClient();

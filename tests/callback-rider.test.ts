@@ -24,46 +24,55 @@ const TICKETS: Record<number, any> = {
 const note = (ticketID: number, minAgo: number, title = CLOSURE_NOTE_TITLE) => ({ ticketID, title, createDateTime: iso(minAgo) });
 
 function deps(notes: any[], tickets: Record<number, any> = TICKETS) {
-  const calls = { notes: [] as any[], gets: [] as number[] };
+  const calls = { notes: [] as any[], queries: [] as number[][] };
   return {
     calls,
     recentNotes: async (title: string, since: string) => { calls.notes.push({ title, since }); return notes; },
-    getTicket: async (id: number) => { calls.gets.push(id); return tickets[id] ?? null; },
+    ticketsByIds: async (ids: number[]) => { calls.queries.push([...ids]); return ids.map(id => tickets[id]).filter(Boolean); },
   };
 }
 
 describe('prefetchRecentClosures', () => {
-  test('asks for closure notes in the window, then GETs each ticket once', async () => {
+  test('asks for closure notes in the window, then one query for all their tickets', async () => {
     const d = deps([note(63774, 5), note(63774, 20), note(63780, 2)]);
     const out = await prefetchRecentClosures(d, NOW);
     expect(d.calls.notes).toEqual([{ title: CLOSURE_NOTE_TITLE, since: iso(CALLBACK_WINDOW_MINUTES) }]);
-    expect(d.calls.gets.sort()).toEqual([63774, 63780]);
+    expect(d.calls.queries.length).toBe(1);
+    expect(d.calls.queries[0].sort()).toEqual([63774, 63780]);
     expect(out.find(c => c.ticketId === 63774)).toMatchObject({ contactID: PENNY, open: true, at: NOW - 5 * MIN });
   });
 
-  test('no recent closures: no ticket GETs', async () => {
+  test('no recent closures: no ticket query', async () => {
     const d = deps([]);
     expect(await prefetchRecentClosures(d, NOW)).toEqual([]);
-    expect(d.calls.gets).toEqual([]);
+    expect(d.calls.queries).toEqual([]);
   });
 
   test('ignores other titles and notes outside the window', async () => {
     const d = deps([note(63774, 5, 'Caller details'), note(63780, 45)]);
     expect(await prefetchRecentClosures(d, NOW)).toEqual([]);
-    expect(d.calls.gets).toEqual([]);
+    expect(d.calls.queries).toEqual([]);
   });
 
   test('notes query fails: []', async () => {
-    const bad = { recentNotes: async () => { throw new Error('429'); }, getTicket: async () => null };
+    const bad = { recentNotes: async () => { throw new Error('429'); }, ticketsByIds: async () => [] };
     expect(await prefetchRecentClosures(bad, NOW)).toEqual([]);
   });
 
-  test('one ticket GET fails: the rest still come back', async () => {
-    const d = {
-      recentNotes: async () => [note(63774, 5), note(63780, 2)],
-      getTicket: async (id: number) => { if (id === 63780) throw new Error('500'); return TICKETS[id]; },
-    };
+  test('ticket query fails: []', async () => {
+    const d = { recentNotes: async () => [note(63774, 5)], ticketsByIds: async () => { throw new Error('429'); } };
+    expect(await prefetchRecentClosures(d, NOW)).toEqual([]);
+  });
+
+  test('a ticket missing from the query result is skipped', async () => {
+    const d = deps([note(63774, 5), note(63790, 2)]);
     expect((await prefetchRecentClosures(d, NOW)).map(c => c.ticketId)).toEqual([63774]);
+  });
+
+  test('at most five tickets, newest closures first', async () => {
+    const d = deps([1, 2, 3, 4, 5, 6, 7].map(m => note(70000 + m, m)));
+    await prefetchRecentClosures(d, NOW);
+    expect(d.calls.queries[0]).toEqual([70001, 70002, 70003, 70004, 70005]);
   });
 });
 

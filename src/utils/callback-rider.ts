@@ -20,7 +20,8 @@
 // Speed (v2, 2026-12-07): v1 ran a Tickets query (~1.0 s) after the contact was
 // known, adding ~0.4 s to the median lock. Now the lookup starts when the lock
 // request arrives, in parallel with contact matching: recent closure notes
-// across the tenant (a handful at most), then a GET of each of their tickets.
+// across the tenant (a handful at most), then one query for their tickets
+// (12-08: a GET per ticket in parallel drew 429s from Autotask).
 // By the time a contact locks it is usually done; the lock waits at most 1.0 s
 // more. Filtering to the locked contact happens on that result, so another
 // caller's ticket is never in the answer. v1 also read only a ticket's first 25
@@ -53,7 +54,8 @@ export interface RecentClosure {
 export interface CallbackDeps {
   /** Ticket notes with this title created at or after sinceIso, any ticket. */
   recentNotes(title: string, sinceIso: string): Promise<any[]>;
-  getTicket(ticketId: number): Promise<any>;
+  /** One query for all ids (a GET per id tripped Autotask's 429 limit, 12-08). */
+  ticketsByIds(ticketIds: number[]): Promise<any[]>;
 }
 
 /**
@@ -73,10 +75,12 @@ export async function prefetchRecentClosures(deps: CallbackDeps, nowMs: number =
       if (at > (latest.get(id) ?? 0)) latest.set(id, at);
     }
     const ids = [...latest.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_TICKETS);
-    const tickets = await Promise.all(ids.map(([id]) => deps.getTicket(id).catch(() => null)));
+    if (ids.length === 0) return [];
+    const byId = new Map<number, any>();
+    for (const t of (await deps.ticketsByIds(ids.map(([id]) => id))) || []) byId.set(Number(t?.id), t);
     const out: RecentClosure[] = [];
-    ids.forEach(([id, at], i) => {
-      const t = tickets[i];
+    ids.forEach(([id, at]) => {
+      const t = byId.get(id);
       if (!t || !t.ticketNumber) return;
       out.push({
         ticketId: id,
