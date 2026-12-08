@@ -63,7 +63,11 @@ export function isNotFoundError(error: unknown): boolean {
  * `pageSize: 25, hasMore: true` (observed: returned 74, pageSize 25, hasMore
  * true), telling the consumer to paginate for records that do not exist.
  *
- * Window: default to last 90 days when the caller filters by company/contact
+ * Window (2026-12-08, Brian): default to the last 30 days when the caller
+ * filters by company/contact without a date range, and never reach back more
+ * than 90 days (an older date is raised to 90 days). Was a 90-day default with
+ * no ceiling; Ivy passed dates back to September and waited 8-10 s.
+ * Original note: default window when the caller filters by company/contact
  * without any date range. Autotask /query has no server-side sort and returns
  * oldest-first by internal id — without this default the model has to paginate
  * through years of history to find recent tickets. searchTerm (ticket-number
@@ -86,19 +90,34 @@ export const CLOSED_TICKET_STATUSES: readonly number[] = [5, 20];
 
 export function resolveTicketQuery(
   options: AutotaskQueryOptionsExtended
-): { lastActivityAfter?: string; pageSize: number } {
-  const hasDateFilter = !!(options.createdAfter || options.createdBefore || options.lastActivityAfter);
+): { lastActivityAfter?: string; createdAfter?: string; pageSize: number } {
   const hasIdentityFilter = options.companyId !== undefined || options.contactID !== undefined;
   const hasSearchTerm = !!options.searchTerm;
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const floorMs = now - TICKET_WINDOW_MAX_DAYS * DAY;
+  const clamp = (v?: string): string | undefined =>
+    v && new Date(v).getTime() < floorMs ? new Date(floorMs).toISOString() : v;
 
   let lastActivityAfter = options.lastActivityAfter;
-  if (!hasDateFilter && hasIdentityFilter && !hasSearchTerm) {
-    lastActivityAfter = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+  let createdAfter = options.createdAfter;
+  if (hasIdentityFilter && !hasSearchTerm) {
+    if (!lastActivityAfter && !createdAfter) {
+      lastActivityAfter = new Date(now - TICKET_WINDOW_DEFAULT_DAYS * DAY).toISOString();
+    }
+    lastActivityAfter = clamp(lastActivityAfter);
+    createdAfter = clamp(createdAfter);
   }
 
-  const pageSize = Math.min(options.pageSize || (lastActivityAfter ? 500 : 25), 500);
-  return { ...(lastActivityAfter && { lastActivityAfter }), pageSize };
+  // Full page whenever a window applies: Autotask returns oldest-first and the
+  // service sorts newest-first afterwards, so a smaller page would drop the
+  // newest tickets. The handler caps what reaches the model instead.
+  const pageSize = Math.min(options.pageSize || (lastActivityAfter || createdAfter ? 500 : 25), 500);
+  return { ...(lastActivityAfter && { lastActivityAfter }), ...(createdAfter && { createdAfter }), pageSize };
 }
+
+export const TICKET_WINDOW_DEFAULT_DAYS = 30;
+export const TICKET_WINDOW_MAX_DAYS = 90;
 
 export class AutotaskService {
   private client: AutotaskClient | null = null;
@@ -578,6 +597,7 @@ export class AutotaskService {
       // the MCP layer can report the SAME effective pageSize it actually used.
       const resolved = resolveTicketQuery(options);
       if (resolved.lastActivityAfter) options.lastActivityAfter = resolved.lastActivityAfter;
+      if (resolved.createdAfter) options.createdAfter = resolved.createdAfter;
 
       const filters: any[] = [];
 

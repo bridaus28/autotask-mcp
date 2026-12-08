@@ -799,8 +799,14 @@ export class AutotaskToolHandler {
         };
 
         if (r.length === 0) {
+          // Both existence checks run at once (2026-12-08): they were
+          // sequential, ~0.6 s each, on every empty search.
+          const [companyOk, contactOk] = await Promise.all([
+            companyID !== undefined ? idExists('company', Number(companyID)) : Promise.resolve(true),
+            contactID !== undefined ? idExists('contact', Number(contactID)) : Promise.resolve(true),
+          ]);
           if (companyID !== undefined) {
-            if (!(await idExists('company', Number(companyID)))) {
+            if (!companyOk) {
               return {
                 result: { status: 'unknown_company', companyID },
                 message: `No company exists with id ${companyID}, so this search established nothing about their tickets. Do not tell the caller they have no tickets. If this id came from caller context it is a contactID, not a companyID — retry with contactID: ${companyID}.`,
@@ -808,7 +814,7 @@ export class AutotaskToolHandler {
             }
           }
           if (contactID !== undefined) {
-            if (!(await idExists('contact', Number(contactID)))) {
+            if (!contactOk) {
               return {
                 result: { status: 'unknown_contact', contactID },
                 message: `No contact exists with id ${contactID}, so this search established nothing about their tickets. Do not tell the caller they have no tickets.`,
@@ -837,6 +843,14 @@ export class AutotaskToolHandler {
           }
           const openHint = 'All results are open tickets. Completed work is available when the caller asks about past tickets — search again with status 5 (Complete) or the exact ticket number.';
           return { result: r, message: `Found ${r.length} open tickets`, hint: openHint, effectivePageSize };
+        }
+        // Same 25-row cap for explicit-status and ticket-number searches
+        // (2026-12-08): a company's Complete tickets ran to ~9,000 characters,
+        // which Ivy then had to read before replying.
+        const TICKET_RESULT_CAP = 25;
+        if (r.length > TICKET_RESULT_CAP) {
+          const hint = 'Showing the 25 most recent matching tickets. To find an older one, narrow by contactID or a date, or ask the caller for the ticket number.';
+          return { result: r.slice(0, TICKET_RESULT_CAP), message: hint, hint, effectivePageSize };
         }
         return { result: r, message: `Found ${r.length} tickets`, effectivePageSize };
       }],
