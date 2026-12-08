@@ -227,7 +227,6 @@ export class AutotaskMcpServer {
   // Tech-name guard (2026-08-17): phone-routable roster, cached so the lock
   // does not pay a Resources query per call. Same roster definition as
   // autotask_lookup_tech_status: active AND carries an officeExtension.
-  private techRosterCache: { at: number; roster: RosterTech[] } | null = null;
   private ticketPicklistIds: { statusNew: number; priorityNormal: number } | null = null;
 
   constructor(config: McpServerConfig, logger: Logger, envConfig?: EnvironmentConfig) {
@@ -417,6 +416,7 @@ export class AutotaskMcpServer {
     // Business hours load at startup and refresh daily in the background, so
     // no call waits on Autotask for them (2026-12-08).
     this.autotaskService.startBusinessHoursRefresh();
+    this.startReferenceRefresh();
 
     this.httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
       const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
@@ -1478,7 +1478,9 @@ export class AutotaskMcpServer {
                 // (which made /phone-lookup take 7-9s for established customers), use
                 // lastActivityAfter to restrict to the last 90 days, and a small pageSize.
                 // A typical managed customer has fewer than 50 tickets active in 90 days.
-                const ninetyDaysAgo = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+                // 30 days (2026-12-08, Brian): matches the KB's "open tickets
+                // active in the last month"; busy companies took 2.0-2.6 s at 90.
+                const windowStart = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
                 // NO pageSize override. searchTickets defaults to 500 whenever a date
                 // filter is present, precisely because Autotask returns ID-ascending and
                 // a small page puts the OLDEST tickets on page 1. Passing pageSize:50
@@ -1492,7 +1494,7 @@ export class AutotaskMcpServer {
                 // 7s LOOKUP_BUDGET_MS, so the full page is affordable.
                 const tickets = await timed('tickets', this.autotaskService.searchTickets({
                   companyId: companyID,
-                  lastActivityAfter: ninetyDaysAgo,
+                  lastActivityAfter: windowStart,
                 } as any));
 
                 const callerFacing = tickets
@@ -1536,11 +1538,8 @@ export class AutotaskMcpServer {
                 const assigneeNames: Map<number, string> = new Map();
                 await timed('assignees', Promise.all(assigneeIds.map(async (id: number) => {
                   try {
-                    const r = await this.autotaskService.getResource(id);
-                    if (r) {
-                      const name = `${r.firstName ?? ''} ${r.lastName ?? ''}`.trim();
-                      if (name) assigneeNames.set(id, name);
-                    }
+                    const name = await this.getResourceName(id);
+                    if (name) assigneeNames.set(id, name);
                   } catch (e) {
                     this.logger.warn('Resource lookup failed', { id, err: (e as Error)?.message });
                   }
@@ -2389,15 +2388,56 @@ export class AutotaskMcpServer {
    */
   // Fail-open by design: a roster we cannot fetch simply means the guard is
   // absent for that call, which is exactly today's behaviour.
+  // Staff snapshot (2026-12-08): active resources (names, extensions), loaded
+  // at startup and refreshed hourly in the background, so no call waits on
+  // them. Feeds the tech roster (contact-lock) and assignee names
+  // (phone-lookup). Only a cold start before the first load waits.
+  private staffSnapshot: { at: number; all: any[]; roster: RosterTech[]; names: Map<number, string> } | null = null;
+  private staffLoading: Promise<void> | null = null;
+  private referenceRefreshTimer: NodeJS.Timeout | null = null;
+
+  private loadStaffSnapshot(): Promise<void> {
+    if (this.staffLoading) return this.staffLoading;
+    this.staffLoading = (async () => {
+      const allActive = (await this.autotaskService.searchResources({ isActive: true, pageSize: 100 } as any)) || [];
+      const roster = allActive.filter((t: any) => t.officeExtension && String(t.officeExtension).trim() !== '') as RosterTech[];
+      const names = new Map<number, string>();
+      for (const r of allActive as any[]) {
+        const name = `${r.firstName ?? ''} ${r.lastName ?? ''}`.trim();
+        if (r.id != null && name) names.set(Number(r.id), name);
+      }
+      this.staffSnapshot = { at: Date.now(), all: allActive, roster, names };
+    })().finally(() => { this.staffLoading = null; });
+    return this.staffLoading;
+  }
+
+  /** Warm reference data at startup; refresh staff hourly. Never blocks a call. */
+  private startReferenceRefresh(): void {
+    if (this.referenceRefreshTimer) return;
+    const warn = (what: string) => (err: unknown) => this.logger.warn(`Reference warm-up failed: ${what}`, { error: String(err) });
+    this.loadStaffSnapshot().catch(warn('staff'));
+    this.picklistCache.getTicketStatuses().catch(warn('ticket statuses'));
+    this.picklistCache.getPicklistValues('Companies', 'classification').catch(warn('classification'));
+    this.autotaskService.warmCompanyCategories().catch(warn('company categories'));
+    this.referenceRefreshTimer = setInterval(() => { this.loadStaffSnapshot().catch(warn('staff')); }, 60 * 60 * 1000);
+    this.referenceRefreshTimer.unref?.();
+  }
+
   private async getTechRoster(): Promise<RosterTech[]> {
-    const TTL_MS = 10 * 60 * 1000;
-    if (this.techRosterCache && Date.now() - this.techRosterCache.at < TTL_MS) {
-      return this.techRosterCache.roster;
+    if (!this.staffSnapshot) await this.loadStaffSnapshot();
+    return this.staffSnapshot!.roster;
+  }
+
+  /** Resource display name from the staff snapshot; live lookup only for an id it lacks. */
+  private async getResourceName(id: number): Promise<string | null> {
+    if (!this.staffSnapshot) {
+      try { await this.loadStaffSnapshot(); } catch { /* fall through to live */ }
     }
-    const allActive = await this.autotaskService.searchResources({ isActive: true, pageSize: 100 } as any);
-    const roster = (allActive || []).filter((t: any) => t.officeExtension && String(t.officeExtension).trim() !== '') as RosterTech[];
-    this.techRosterCache = { at: Date.now(), roster };
-    return roster;
+    const cached = this.staffSnapshot?.names.get(Number(id));
+    if (cached) return cached;
+    const r = await this.autotaskService.getResource(id);
+    const name = r ? `${r.firstName ?? ''} ${r.lastName ?? ''}`.trim() : '';
+    return name || null;
   }
 
   // company_name on locked responses (2026-08-18, Brian-approved batch): she
