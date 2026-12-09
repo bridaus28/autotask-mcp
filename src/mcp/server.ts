@@ -24,7 +24,7 @@ import { EnvironmentConfig, parseCredentialsFromHeaders, GatewayCredentials } fr
 import { AutotaskResourceHandler } from '../handlers/resource.handler.js';
 import { AutotaskToolHandler } from '../handlers/tool.handler.js';
 import { RECEPTIONIST_TOOL_NAMES } from '../handlers/tool.definitions.js';
-import { matchSpokenName, PoolContact, soleCandidateLock, RepeatedLockAttempts, REPEAT_CANDIDATES_GUIDANCE, REPEAT_NEW_CONTACT_GUIDANCE, isPlaceholderSpokenName, isOrgShapedSurname, ORG_SURNAME_GUIDANCE, spokenNameMatchesTech, RosterTech, TECH_NAME_GUIDANCE, loneFirstTechMatch, targetOrSelfGuidance, bothListsGuidance, isBusinessLiteralAnswer, BUSINESS_LITERAL_GUIDANCE, AMBIGUOUS_COMPANY_GUIDANCE, spokenEqualsTech, isNearMissSurname, isNearMissFirstName, techNamesakeRider, sameSoulAcrossAccounts, nameIsNews, LOCKED_SKIP_GUIDANCE, LOCKED_GREET_GUIDANCE, idLockNameAgrees, ID_LOCK_NAME_REQUIRED_GUIDANCE, ID_LOCK_NAME_MISMATCH_GUIDANCE, phoneTiebreak } from '../utils/name-match.js';
+import { matchSpokenName, PoolContact, soleCandidateLock, RepeatedLockAttempts, REPEAT_CANDIDATES_GUIDANCE, REPEAT_NEW_CONTACT_GUIDANCE, isPlaceholderSpokenName, isOrgShapedSurname, ORG_SURNAME_GUIDANCE, spokenNameMatchesTech, RosterTech, TECH_NAME_GUIDANCE, loneFirstTechMatch, targetOrSelfGuidance, bothListsGuidance, isBusinessLiteralAnswer, BUSINESS_LITERAL_GUIDANCE, AMBIGUOUS_COMPANY_GUIDANCE, spokenEqualsTech, isNearMissSurname, isNearMissFirstName, techNamesakeRider, sameSoulAcrossAccounts, lockedGreeting, spokenNameFitsContact, idLockNameAgrees, ID_LOCK_NAME_REQUIRED_GUIDANCE, ID_LOCK_NAME_MISMATCH_GUIDANCE, phoneTiebreak } from '../utils/name-match.js';
 import { resolveQueueID } from '../utils/ticket-queue.js';
 import { closureSummary } from '../utils/closure-summary.js';
 import { matchSpokenCompany, CompanyCandidate } from '../utils/company-match.js';
@@ -144,6 +144,10 @@ export function askTier(priorAsks: number, priorIdenticalAttempts: number): AskT
 // phone, so the person is still open. She may say the company back because the
 // CALLER supplied it -- that is the one company name that did not come off a
 // record. The people on file stay internal as always.
+export const HOUSEHOLD_SETTLED_GUIDANCE =
+  'The household account is settled from their answer, but the name they gave is not on it. ' +
+  'Call again with that name and this company_id. Do not say the account name or any name on file.';
+
 export const COMPANY_SETTLED_GUIDANCE =
   'The account is settled from the company the caller gave you. Several people ' +
   'there share this phone, so who is calling is still open. You may say the ' +
@@ -979,6 +983,45 @@ export class AutotaskMcpServer {
                     if (cv.status === 'locked') {
                       const cand = cv.candidate;
                       const full = (phoneContacts || []).find((c: any) => c.id === cand.contactId) as any;
+                      // Name given with the company (2026-12-09): the company picks the
+                      // account, not the person. A shared line can carry a colleague, so
+                      // a name that is not this contact's is matched across the company
+                      // instead of being overruled by the phone (11-17: the company
+                      // matched one contact, the caller was another).
+                      if ((spokenFirst || effectiveLast) && cand.companyId != null
+                          && !spokenNameFitsContact(full as PoolContact, spokenFirst, effectiveLast)) {
+                        const pool = await timed('pool', this.autotaskService.searchContacts({ companyID: cand.companyId, pageSize: 200 } as any)) as PoolContact[];
+                        const verdict = matchSpokenName(pool || [], spokenFirst, effectiveLast);
+                        this.logger.info('Contact lock: spoken name differs from the company match', {
+                          companyId: cand.companyId, poolSize: (pool || []).length, verdict: verdict.status,
+                        });
+                        res.writeHead(200, { 'Content-Type': 'application/json' });
+                        if (verdict.status === 'locked') {
+                          res.end(JSON.stringify(await lockedPayload({ recentClosures,
+                            contact: verdict.contact, companyId: verdict.contact.companyID ?? cand.companyId,
+                            companyName: byCompany.get(cand.companyId)?.name ?? null,
+                            match: `company_name_${verdict.match}`, spokenFirst,
+                          })));
+                        } else if (cv.via === 'residential') {
+                          // "Home" settled a household account the caller never named,
+                          // so its name (usually a person's) is not theirs to hear.
+                          res.end(JSON.stringify({
+                            status: 'candidates',
+                            count: (verdict as any).count ?? 0,
+                            company_id: cand.companyId,
+                            guidance: HOUSEHOLD_SETTLED_GUIDANCE,
+                          }));
+                        } else {
+                          res.end(JSON.stringify({
+                            status: 'candidates',
+                            count: (verdict as any).count ?? 0,
+                            company_id: cand.companyId,
+                            company_name: byCompany.get(cand.companyId)?.name ?? null,
+                            guidance: COMPANY_SETTLED_GUIDANCE,
+                          }));
+                        }
+                        return;
+                      }
                       this.logger.info('Contact lock: resolved ambiguous company from spoken answer', {
                         spokenCompany, via: cv.via, contactId: cand.contactId, companyId: cand.companyId,
                       });
@@ -2482,9 +2525,7 @@ export class AutotaskMcpServer {
     // What she will actually say out loud, which is what the caller compares
     // against the name they just gave.
     const spoken = goesBy || firstName;
-    const greeting = nameIsNews(opts.spokenFirst, spoken)
-      ? LOCKED_GREET_GUIDANCE
-      : LOCKED_SKIP_GUIDANCE;
+    const greeting = lockedGreeting(opts.spokenFirst, spoken);
     return {
       status: 'locked',
       match: opts.match,

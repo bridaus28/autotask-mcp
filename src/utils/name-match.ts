@@ -673,6 +673,25 @@ export const LOCKED_SKIP_GUIDANCE =
   'Go straight to what they called about.';
 export const LOCKED_GREET_GUIDANCE =
   'Greet them by first name, then go to what they called about.';
+// Locked from the company alone (2026-12-09, Brian): the caller has not said a
+// name, so the greet line above contradicted the prompt (a name enters the call
+// only from the caller). Ivy asked anyway on 16 of 19 such locks; on 11-17 the
+// name she got was not the contact the company matched.
+export const LOCKED_ASK_NAME_GUIDANCE =
+  'They have not said their name. Ask who you are speaking with, and use no name on file. ' +
+  "If the name they give is not this contact's, call again with that name and this company_id.";
+
+/** The locked verdict's opening line. No name heard: ask for it, never greet with one on file. */
+export function lockedGreeting(spokenFirst?: string | null, speakName?: string | null): string {
+  if (!String(spokenFirst ?? '').trim()) return LOCKED_ASK_NAME_GUIDANCE;
+  return nameIsNews(spokenFirst, speakName) ? LOCKED_GREET_GUIDANCE : LOCKED_SKIP_GUIDANCE;
+}
+
+/** Does the name the caller gave fit this one contact? Same matcher as the pool lock. */
+export function spokenNameFitsContact(contact: PoolContact | null | undefined, spokenFirst?: string | null, spokenLast?: string | null): boolean {
+  if (!contact) return false;
+  return matchSpokenName([contact], spokenFirst, spokenLast).status === 'locked';
+}
 
 /** Standard four-character Soundex. Empty string for input with no letters. */
 export function soundex(value?: string | null): string {
