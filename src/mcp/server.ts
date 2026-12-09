@@ -1044,6 +1044,31 @@ export class AutotaskMcpServer {
                       return;
                     }
                     if (cv.status === 'company_only') {
+                      // Name given with the company (2026-12-09): match it here instead of
+                      // asking Ivy to send it again with company_id. Same ladder as that
+                      // path; anything short of a lock falls through to the reply below.
+                      // Test call 12-09 23:05: 7 contacts on one phone, two lock calls.
+                      if (spokenFirst || effectiveLast) {
+                        const pool = await timed('pool', this.autotaskService.searchContacts({ companyID: cv.companyId, pageSize: 200 } as any)) as PoolContact[];
+                        const verdict = matchSpokenName(pool || [], spokenFirst, effectiveLast);
+                        const sole = verdict.status === 'candidates' ? soleCandidateLock(verdict) : null;
+                        const tb = verdict.status === 'candidates' && !sole ? phoneTiebreak(verdict, callerPhone) : null;
+                        const hit = verdict.status === 'locked' ? verdict.contact : (sole || tb);
+                        this.logger.info('Contact lock: company settled, name matched in the same request', {
+                          companyId: cv.companyId, poolSize: (pool || []).length, verdict: verdict.status, locked: Boolean(hit),
+                        });
+                        if (hit) {
+                          const how = verdict.status === 'locked' ? verdict.match : sole ? 'sole_candidate' : 'phone_tiebreak';
+                          const household = String(byCompany.get(cv.companyId)?.classification || '').toLowerCase() === 'residential';
+                          res.writeHead(200, { 'Content-Type': 'application/json' });
+                          res.end(JSON.stringify(await lockedPayload({ recentClosures,
+                            contact: hit, companyId: (hit as any).companyID ?? cv.companyId,
+                            companyName: household ? null : (byCompany.get(cv.companyId)?.name ?? null),
+                            match: `company_name_${how}`, spokenFirst,
+                          })));
+                          return;
+                        }
+                      }
                       this.logger.info('Contact lock: company settled, contact still open', {
                         spokenCompany, companyId: cv.companyId, contactsAtCompany: cv.count,
                       });
