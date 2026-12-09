@@ -119,6 +119,41 @@ export function resolveTicketQuery(
 export const TICKET_WINDOW_DEFAULT_DAYS = 30;
 export const TICKET_WINDOW_MAX_DAYS = 90;
 
+// Quieter autotask-node logging (2026-12-08, Brian: logging was overboard).
+// A successful request was a ~16-line context block on stderr plus two
+// winston lines, so normal operation read as errors. It is now one line
+// through our logger; warnings, retries and errors keep the library's full
+// detail. The throughput warning (fires on nearly every request at phone-call
+// traffic) is dropped.
+const QUIET_FLAG = Symbol.for('cvit.quietAutotaskLogs');
+export function quietAutotaskRequestLogs(appLogger: { info: (m: string) => void }): void {
+  const proto = ErrorLogger.prototype as any;
+  if (proto[QUIET_FLAG]) return;
+  const original = proto.info;
+  proto.info = function (message: string, context: any = {}, extra?: any) {
+    if (message === 'Request completed successfully') {
+      appLogger.info(`Autotask ${context?.operation ?? ''} ${extra?.statusCode ?? ''} ${context?.performance?.duration ?? '?'}ms`.replace(/\s+/g, ' ').trim());
+      return;
+    }
+    return original.call(this, message, context, extra);
+  };
+  proto[QUIET_FLAG] = true;
+}
+
+const DROPPED_CLIENT_MESSAGES = new Set(['Making request', 'Request completed successfully', 'Low request throughput detected']);
+export function muteClientChatter(clientLogger: any): void {
+  if (!clientLogger || clientLogger[QUIET_FLAG]) return;
+  for (const level of ['info', 'warn'] as const) {
+    const original = clientLogger[level]?.bind(clientLogger);
+    if (!original) continue;
+    clientLogger[level] = (msg: any, ...rest: any[]) => {
+      if (typeof msg === 'string' && DROPPED_CLIENT_MESSAGES.has(msg)) return clientLogger;
+      return original(msg, ...rest);
+    };
+  }
+  clientLogger[QUIET_FLAG] = true;
+}
+
 export class AutotaskService {
   private client: AutotaskClient | null = null;
   private logger: Logger;
@@ -164,27 +199,13 @@ export class AutotaskService {
       // through our logger; warnings, retries and errors keep the library's
       // full detail. The throughput warning (fires on every request when
       // traffic is a phone call every few minutes) is dropped.
-      const appLogger = this.logger;
-      class OneLineErrorLogger extends ErrorLogger {
-        info(message: string, context: any = {}, extra?: any): void {
-          if (message === 'Request completed successfully') {
-            appLogger.info(`Autotask ${context?.operation ?? ''} ${extra?.statusCode ?? ''} ${context?.performance?.duration ?? '?'}ms`.replace(/\s+/g, ' '));
-            return;
-          }
-          super.info(message, context, extra);
-        }
-      }
-      this.client = await AutotaskClient.create(authConfig, undefined, new OneLineErrorLogger());
+      // Each entity builds its own request handler with the library's shared
+      // default ErrorLogger and the client's winston logger, so the patch
+      // goes on those shared objects, not on one handler.
+      quietAutotaskRequestLogs(this.logger);
+      this.client = await AutotaskClient.create(authConfig);
       try {
-        const monitor = (this.client as any).requestHandler?.getPerformanceMonitor?.();
-        if (monitor?.logger) {
-          const inner = monitor.logger;
-          monitor.logger = new Proxy(inner, {
-            get: (target: any, prop: string | symbol) => prop === 'warn'
-              ? (msg: string, ...rest: any[]) => { if (msg !== 'Low request throughput detected') target.warn(msg, ...rest); }
-              : target[prop],
-          });
-        }
+        muteClientChatter((this.client as any).logger);
       } catch { /* logging tweak only; never block the client */ }
 
       this.logger.info('Autotask client initialized successfully');
