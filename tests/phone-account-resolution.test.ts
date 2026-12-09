@@ -35,6 +35,9 @@ function svc(opts: { contactsByPhone?: any[]; companiesByPhone?: any[]; contacts
       if (opts.throwOnCompanies) throw new Error('Autotask 500');
       return opts.companiesByPhone ?? [];
     },
+    // Fix C (2026-12-09): resolvePhoneAccount uses the cached phone searches.
+    async searchContactsByPhone(phone: string) { return this.searchContacts({ phone }); },
+    async searchCompaniesByPhone(phone: string) { return this.searchCompanies({ phone }); },
   };
 }
 

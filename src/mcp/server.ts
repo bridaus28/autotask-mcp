@@ -183,12 +183,12 @@ export const NO_RESIDENTIAL_ON_PHONE_GUIDANCE =
 export type PhoneAccount = { pool: PoolContact[]; companyIds: number[]; via: 'contacts' | 'company_main_phone' | 'none' };
 
 export async function resolvePhoneAccount(service: any, callerPhone: string): Promise<PhoneAccount> {
-  const pool = (await service.searchContacts({ phone: callerPhone })) as PoolContact[] || [];
+  const pool = (await service.searchContactsByPhone(callerPhone)) as PoolContact[] || [];
   const companyIds = [...new Set(pool.map(c => c.companyID).filter((x): x is number => x != null))];
   if (companyIds.length > 0) return { pool, companyIds, via: 'contacts' };
   if (!callerPhone) return { pool, companyIds, via: 'none' };
   try {
-    const cos = await service.searchCompanies({ phone: callerPhone });
+    const cos = await service.searchCompaniesByPhone(callerPhone);
     const co = (cos || []).find((c: any) => c.isActive !== 0 && c.isActive !== false) || (cos || [])[0];
     if (co && co.id != null) {
       const coPool = (await service.searchContacts({ companyID: co.id, pageSize: 200 })) as PoolContact[] || [];
@@ -591,7 +591,7 @@ export class AutotaskMcpServer {
             let placeholderVouchedByPool = false;
             if (!parsed.contact_id && isPlaceholderSpokenName(spokenFirst, spokenLast) && callerPhone) {
               try {
-                const pc = await timed('phoneContacts', this.autotaskService.searchContacts({ phone: callerPhone })) as PoolContact[];
+                const pc = await timed('phoneContacts', this.autotaskService.searchContactsByPhone(callerPhone)) as PoolContact[];
                 const cid0 = [...new Set((pc || []).map(c => c.companyID).filter((x): x is number => x != null))];
                 if (cid0.length === 1) {
                   const pool0 = await timed('pool', this.autotaskService.searchContacts({ companyID: cid0[0], pageSize: 200 } as any)) as PoolContact[];
@@ -654,7 +654,7 @@ export class AutotaskMcpServer {
               } catch { techHit = null; }
               if (techHit && callerPhone) {
                 try {
-                  const pcT = await timed('phoneContacts', this.autotaskService.searchContacts({ phone: callerPhone })) as PoolContact[];
+                  const pcT = await timed('phoneContacts', this.autotaskService.searchContactsByPhone(callerPhone)) as PoolContact[];
                   const cidT = [...new Set((pcT || []).map(c => c.companyID).filter((x): x is number => x != null))];
                   if (cidT.length === 1) {
                     const poolT = await timed('pool', this.autotaskService.searchContacts({ companyID: cidT[0], pageSize: 200 } as any)) as PoolContact[];
@@ -1387,7 +1387,7 @@ export class AutotaskMcpServer {
             }
 
             // ── 1. Always start with contact search ──────────────────────────
-            const contacts = await timed('contacts', this.autotaskService.searchContacts({ phone }));
+            const contacts = await timed('contacts', this.autotaskService.searchContactsByPhone(phone));
 
             const contactOut = (c: any) => ({
               id:             c.id,
@@ -1571,7 +1571,7 @@ export class AutotaskMcpServer {
 
             // Case 5: no contact match → fall through to company main-phone search
             if (contacts.length === 0) {
-              const companies = await timed('companyPhone', this.autotaskService.searchCompanies({ phone }));
+              const companies = await timed('companyPhone', this.autotaskService.searchCompaniesByPhone(phone));
               if (companies.length === 0) {
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({
