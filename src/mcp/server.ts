@@ -996,11 +996,20 @@ export class AutotaskMcpServer {
                           companyId: cand.companyId, poolSize: (pool || []).length, verdict: verdict.status,
                         });
                         res.writeHead(200, { 'Content-Type': 'application/json' });
-                        if (verdict.status === 'locked') {
+                        // Same ladder as the company_id path: an outright match, then
+                        // the sole-candidate lift, then the phone tiebreak. Replay of
+                        // 479 name locks: the one-contact fit check alone rejects STT
+                        // variants (Tracy/Tracey, Greg/Gregg) that this ladder locks.
+                        const nameHit = verdict.status === 'locked' ? verdict.contact
+                          : verdict.status === 'candidates' ? (soleCandidateLock(verdict) || phoneTiebreak(verdict, callerPhone))
+                          : null;
+                        if (nameHit) {
+                          const how = verdict.status === 'locked' ? verdict.match
+                            : soleCandidateLock(verdict as any) ? 'sole_candidate' : 'phone_tiebreak';
                           res.end(JSON.stringify(await lockedPayload({ recentClosures,
-                            contact: verdict.contact, companyId: verdict.contact.companyID ?? cand.companyId,
-                            companyName: byCompany.get(cand.companyId)?.name ?? null,
-                            match: `company_name_${verdict.match}`, spokenFirst,
+                            contact: nameHit, companyId: (nameHit as any).companyID ?? cand.companyId,
+                            companyName: cv.via === 'residential' ? null : (byCompany.get(cand.companyId)?.name ?? null),
+                            match: `company_name_${how}`, spokenFirst,
                           })));
                         } else if (cv.via === 'residential') {
                           // "Home" settled a household account the caller never named,
