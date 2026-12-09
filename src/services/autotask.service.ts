@@ -30,7 +30,7 @@ import {
 import { McpServerConfig } from '../types/mcp';
 import { Logger } from '../utils/logger';
 import { FieldInfo, PicklistValue } from './picklist.cache';
-import { buildPhoneCandidateSearch, isExactPhoneMatch } from '../utils/phone';
+import { buildPhoneCandidateSearch, isExactPhoneMatch, normalizePhoneToE164 } from '../utils/phone';
 export { isExactPhoneMatch };
 
 /**
@@ -160,9 +160,60 @@ export class AutotaskService {
   private config: McpServerConfig;
   private initializationPromise: Promise<void> | null = null;
 
+  // Phone match cache (Fix C, 2026-12-09, Brian). A phone's contacts and
+  // main-number companies depend only on the number and on Autotask data, not
+  // on who is calling, so the call-start lookup and every contact lock on the
+  // same call were running the same search (median 0.65s, up to 1.7s, on 26 of
+  // 30 locks 12-08/12-09). Results are kept 5 minutes per number and dropped
+  // whenever a contact or company is created or updated through this server.
+  // A change made by hand in Autotask can take up to 5 minutes to show.
+  private static readonly PHONE_MATCH_TTL_MS = 5 * 60_000;
+  private phoneMatches = new Map<string, { at: number; value: any[] }>();
+  private phoneMatchGen = 0;
+
   constructor(config: McpServerConfig, logger: Logger) {
     this.config = config;
     this.logger = logger;
+    for (const m of ['createCompany', 'updateCompany', 'createContact', 'updateContact'] as const) {
+      const original = (this as any)[m].bind(this);
+      (this as any)[m] = async (...args: any[]) => {
+        this.clearPhoneMatches();
+        try { return await original(...args); } finally { this.clearPhoneMatches(); }
+      };
+    }
+  }
+
+  clearPhoneMatches(): void {
+    this.phoneMatchGen++;
+    this.phoneMatches.clear();
+  }
+
+  private async phoneMatch(kind: 'contacts' | 'companies', phone: string, fetch: () => Promise<any[]>): Promise<any[]> {
+    const e164 = normalizePhoneToE164(phone).e164;
+    if (!e164) return fetch();
+    const key = `${kind}|${e164}`;
+    const hit = this.phoneMatches.get(key);
+    if (hit && Date.now() - hit.at < AutotaskService.PHONE_MATCH_TTL_MS) {
+      return hit.value.map(x => ({ ...x }));
+    }
+    const gen = this.phoneMatchGen;
+    const value = (await fetch()) || [];
+    // A write that started meanwhile may have changed the answer: do not keep it.
+    if (gen === this.phoneMatchGen) {
+      if (this.phoneMatches.size >= 500) this.phoneMatches.clear();
+      this.phoneMatches.set(key, { at: Date.now(), value });
+    }
+    return value.map(x => ({ ...x }));
+  }
+
+  /** Contacts carrying this phone. Cached; see phoneMatches. */
+  searchContactsByPhone(phone: string): Promise<AutotaskContact[]> {
+    return this.phoneMatch('contacts', phone, () => this.searchContacts({ phone }));
+  }
+
+  /** Companies whose main number is this phone. Cached; see phoneMatches. */
+  searchCompaniesByPhone(phone: string): Promise<AutotaskCompany[]> {
+    return this.phoneMatch('companies', phone, () => this.searchCompanies({ phone }));
   }
 
   /**
