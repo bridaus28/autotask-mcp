@@ -37,10 +37,10 @@ const EMAIL_SHAPE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 //   10 Dispatched          a tech is assigned out or en route; moving it off the
 //                          dispatch board loses the assignment
 //   29 Scheduled           an appointment is booked; same problem
-//    5 Complete            reopening is a deliberate act, not a side effect. The
-//                          KB's <=7-day rule has Ivy reopen to Customer Noted via
-//                          autotask_update_ticket FIRST, so by note time the
-//                          status is already 19 and this is a no-op anyway
+//    5 Complete            not in this set, but handled separately below
+//                          (wasComplete): a publish 1 note reopens it. Since
+//                          2026-12-09 the KB no longer has Ivy reopen it first
+//                          with autotask_update_ticket; the note does it.
 //   20 RMM Complete        closed by automation
 //   25 Escalate from MC / 26 MC - Needs Info / 27 MC - Out of Scope /
 //   28 Escalate to MC      co-managed escalation workflow, not ours to unwind
