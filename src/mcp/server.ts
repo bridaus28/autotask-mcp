@@ -557,7 +557,7 @@ export class AutotaskMcpServer {
             // alongside contact matching, scoped to this request only.
             const recentClosures = prefetchRecentClosures({
               recentNotes: (title, sinceIso) => this.autotaskService.searchRecentTicketNotesByTitle(title, sinceIso),
-              getTicket: (id) => this.autotaskService.getTicket(id),
+              ticketsByIds: (ids) => this.autotaskService.getTicketsByIds(ids),
             });
 
             // Phase A (2026-06-11): spoken-name lock. When spoken names are
