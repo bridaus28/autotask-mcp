@@ -1,7 +1,7 @@
 // Autotask Service Layer
 // Wraps the autotask-node client with our specific types and error handling
 
-import { AutotaskClient } from 'autotask-node';
+import { AutotaskClient, ErrorLogger } from 'autotask-node';
 import {
   AutotaskCompany,
   AutotaskContact,
@@ -158,7 +158,34 @@ export class AutotaskService {
         authConfig.apiUrl = apiUrl;
       }
 
-      this.client = await AutotaskClient.create(authConfig);
+      // Quieter autotask-node logging (2026-12-08, Brian: logging was
+      // overboard). Each successful request was a ~16-line context block on
+      // stderr, so normal operation read as errors. It is now one line
+      // through our logger; warnings, retries and errors keep the library's
+      // full detail. The throughput warning (fires on every request when
+      // traffic is a phone call every few minutes) is dropped.
+      const appLogger = this.logger;
+      class OneLineErrorLogger extends ErrorLogger {
+        info(message: string, context: any = {}, extra?: any): void {
+          if (message === 'Request completed successfully') {
+            appLogger.info(`Autotask ${context?.operation ?? ''} ${extra?.statusCode ?? ''} ${context?.performance?.duration ?? '?'}ms`.replace(/\s+/g, ' '));
+            return;
+          }
+          super.info(message, context, extra);
+        }
+      }
+      this.client = await AutotaskClient.create(authConfig, undefined, new OneLineErrorLogger());
+      try {
+        const monitor = (this.client as any).requestHandler?.getPerformanceMonitor?.();
+        if (monitor?.logger) {
+          const inner = monitor.logger;
+          monitor.logger = new Proxy(inner, {
+            get: (target: any, prop: string | symbol) => prop === 'warn'
+              ? (msg: string, ...rest: any[]) => { if (msg !== 'Low request throughput detected') target.warn(msg, ...rest); }
+              : target[prop],
+          });
+        }
+      } catch { /* logging tweak only; never block the client */ }
 
       this.logger.info('Autotask client initialized successfully');
     } catch (error) {

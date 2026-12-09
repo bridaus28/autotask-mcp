@@ -1492,9 +1492,13 @@ export class AutotaskMcpServer {
                 //   RD Rubber        110 in 90d / 96 complete / 14 open -> 2 surfaced
                 // /phone-lookup measured at 2.3s for the busiest of these against a
                 // 7s LOOKUP_BUDGET_MS, so the full page is affordable.
+                // Open tickets only, filtered by Autotask (2026-12-08): the query
+                // used to return the window's Complete tickets too (84-87% of rows
+                // at busy clients) and drop them here.
                 const tickets = await timed('tickets', this.autotaskService.searchTickets({
                   companyId: companyID,
                   lastActivityAfter: windowStart,
+                  excludeClosed: true,
                 } as any));
 
                 const callerFacing = tickets
