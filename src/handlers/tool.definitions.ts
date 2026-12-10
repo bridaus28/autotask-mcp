@@ -384,7 +384,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_update_ticket',
-    description: 'Update an existing ticket in Autotask. Only the fields you provide will be changed — all other fields remain untouched. ticketId is required. Use autotask_list_ticket_statuses and autotask_list_ticket_priorities to find valid picklist IDs before setting status or priority; never guess a picklist integer. Do not assign tickets to technicians — resource assignment is handled by dispatch, not by this agent. Do not resolve or close tickets: never set status to Complete or RMM Complete, even when the caller says the problem is fixed. A caller reporting something is resolved is information to record with autotask_create_ticket_note; a technician decides when work is finished. The one status this agent sets deliberately is Customer Noted, and only to reopen a ticket completed within the last 7 days before noting it.',
+    description: 'Update an existing ticket in Autotask. Only the fields you provide will be changed — all other fields remain untouched. ticketId is required. Use autotask_list_ticket_statuses and autotask_list_ticket_priorities to find valid picklist IDs before setting status or priority; never guess a picklist integer. Do not assign tickets to technicians — resource assignment is handled by dispatch, not by this agent. Do not resolve or close tickets: never set status to Complete or RMM Complete, even when the caller says the problem is fixed. A caller reporting something is resolved is information to record with autotask_create_ticket_note; a technician decides when work is finished. Do not set Customer Noted to reopen a ticket before noting it: a customer-visible note (autotask_create_ticket_note with publish 1) moves the ticket to Customer Noted by itself and reopens it if Complete. A status the note leaves alone is kept on purpose; do not change it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -655,7 +655,7 @@ export const TOOL_DEFINITIONS: McpTool[] = [
   },
   {
     name: 'autotask_create_ticket_note',
-    description: 'Add a note to an existing ticket. ticketId and description are required. noteType controls the note category (1=General is the standard choice). publish controls visibility — values are instance-specific; on our tenant: 1=All Autotask Users, 2=Internal Only, 3=client portal (unverified). Verify picklist labels in your tenant before relying on these. Use autotask_list_ticket_statuses if you also need to update the ticket status after adding the note.',
+    description: 'Add a note to an existing ticket. ticketId and description are required. noteType controls the note category (1=General is the standard choice). publish controls visibility — values are instance-specific; on our tenant: 1=All Autotask Users, 2=Internal Only, 3=client portal (unverified). Verify picklist labels in your tenant before relying on these. With publish 1 the note also moves the ticket to Customer Noted, reopening it if it is Complete, and the reply says so; do not change the status before or after. A status the note leaves alone is kept on purpose.',
     inputSchema: {
       type: 'object',
       properties: {
