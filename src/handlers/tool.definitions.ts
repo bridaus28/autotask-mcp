@@ -195,10 +195,6 @@ export const TOOL_DEFINITIONS: McpTool[] = [
           type: 'number',
           description: 'Filter results to contacts belonging to a specific company by its Autotask integer ID.'
         },
-        isActive: {
-          type: 'number',
-          description: 'Filter by active status. 1 = active contacts only, 0 = inactive contacts only. Omit to return both.'
-        },
         page: {
           type: 'number',
           description: 'Page number for pagination (default: 1)',
