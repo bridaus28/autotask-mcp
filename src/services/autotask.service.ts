@@ -154,6 +154,12 @@ export function muteClientChatter(clientLogger: any): void {
   clientLogger[QUIET_FLAG] = true;
 }
 
+/** Autotask returns isActive as 1/0 or true/false depending on entity and path. */
+function isActiveRecord(r: any): boolean {
+  const v = r?.isActive;
+  return v === undefined || v === null ? true : (v === true || v === 1 || v === '1' || v === 'true');
+}
+
 export class AutotaskService {
   private client: AutotaskClient | null = null;
   private logger: Logger;
@@ -458,7 +464,14 @@ export class AutotaskService {
     try {
       this.logger.debug(`Getting contact with ID: ${id}`);
       const result = await client.contacts.get(id);
-      return result.data as AutotaskContact || null;
+      const contact = (result.data as AutotaskContact) || null;
+      // Inactive contacts are invisible to Ivy (2026-12-11): an inactive
+      // record reads as not found, here and in searchContacts.
+      if (contact && !isActiveRecord(contact)) {
+        this.logger.info(`Contact ${id} is inactive; treated as not found`);
+        return null;
+      }
+      return contact;
     } catch (error) {
       this.logger.error(`Failed to get contact ${id}:`, error);
       throw error;
@@ -518,19 +531,17 @@ export class AutotaskService {
         });
       }
 
-      if (options.isActive !== undefined) {
-        filters.push({
-          op: 'eq',
-          field: 'isActive',
-          value: options.isActive
-        });
-      }
+      // Active contacts only, always (2026-12-11). Ivy must never see or use
+      // an inactive contact: on 12-11 a phone tiebreak picked an inactive
+      // duplicate (T20261211.0015) and the ticket create was refused. Any
+      // isActive the caller passes is ignored.
+      filters.push({ op: 'eq', field: 'isActive', value: 1 });
 
       const pageSize = Math.min(options.pageSize || 25, 200);
       const queryOptions: any = {
         pageSize,
         ...(options.page && { page: options.page }),
-        ...(filters.length > 0 && { filter: filters }),
+        filter: filters,
       };
 
       const result = await client.contacts.list(queryOptions as any);
