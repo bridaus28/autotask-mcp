@@ -178,8 +178,89 @@ def classify(d):
         "cnam": (dv.get("caller_name_lookup") or "").strip(), "caller_type": dv.get("caller_type_lookup") or "",
         "last_name": (dv.get("confirmed_last_name") or "").strip(),
         "on_file": on_file, "main_of": main_of or "", "company_name": locked_company(d),
+        "time": time_split(d),
         "detail": d,
     }
+
+
+# ---------- Where call time goes ----------
+TIME_KEYS = ("t_greeting", "t_ivy_talk", "t_caller_talk", "t_thinking", "t_tools", "t_transfer")
+NOT_WORK_TOOLS = {"transfer_to_number", "end_call", "skip_turn", "language_detection"}
+
+
+def _metric(t, k):
+    m = ((t.get("conversation_turn_metrics") or {}).get("metrics") or {}).get(k) or {}
+    return m.get("elapsed_time")
+
+
+def _transfer_at(tr):
+    return next((t["time_in_call_secs"] for t in tr for x in t.get("tool_calls") or []
+                 if x.get("tool_name") == "transfer_to_number"), None)
+
+
+def time_split(d):
+    """Split a call's seconds into where they went; the parts add up to call_duration_secs.
+
+    Each stretch between transcript turns belongs to whoever's turn started it: the first
+    Ivy turn is the greeting, Ivy's spoken turns are Ivy talking, the caller's are the caller
+    talking, and Ivy's silent turns (tool calls and results) are Ivy working. From a caller's
+    stretch, the silence before Ivy's next words (ElevenLabs' ttf_audio_since_silence) moves
+    to Ivy working. Ivy working splits into tools (Autotask and lookup latency as ElevenLabs
+    timed it) and thinking (the rest: model and speech start-up). Everything from the
+    transfer_to_number call on is the transfer handoff. Turn times are whole seconds, so a
+    call's parts are good to about a second.
+    """
+    md = d.get("metadata") or {}
+    end = md.get("call_duration_secs") or 0
+    tr = [t for t in d.get("transcript") or [] if t.get("time_in_call_secs") is not None]
+    if not tr or not end:
+        return None
+    out = dict.fromkeys(TIME_KEYS, 0.0)
+    xfer = _transfer_at(tr)
+    spoke = lambda t: bool((t.get("message") or "").strip())
+    nxt = lambda i: tr[i + 1]["time_in_call_secs"] if i + 1 < len(tr) else end
+    work, caller_iv = 0.0, {}
+    for i, t in enumerate(tr):
+        a = t["time_in_call_secs"]
+        b = min(max(nxt(i), a), end)
+        if xfer is not None and b > xfer:
+            out["t_transfer"] += b - max(a, xfer)
+            b = max(a, xfer)
+        iv = b - a
+        if i == 0 and t.get("role") == "agent":
+            out["t_greeting"] += iv
+        elif t.get("role") == "user":
+            out["t_caller_talk"] += iv
+            caller_iv[i] = iv
+        elif spoke(t):
+            out["t_ivy_talk"] += iv
+        else:
+            work += iv
+    for i, iv in caller_iv.items():
+        wait, silent = None, 0
+        for t in tr[i + 1:]:
+            if t.get("role") == "user":
+                break
+            wait = _metric(t, "convai_ttf_audio_since_silence")
+            if wait is not None:
+                break
+        for j in range(i + 1, len(tr)):
+            if tr[j].get("role") == "user" or spoke(tr[j]):
+                break
+            silent += nxt(j) - tr[j]["time_in_call_secs"]
+        if wait:
+            x = min(max(wait - silent, 0), iv)
+            out["t_caller_talk"] -= x
+            work += x
+    tools = sum(x.get("tool_latency_secs") or 0 for t in tr for x in t.get("tool_results") or []
+                if x.get("tool_name") not in NOT_WORK_TOOLS and (xfer is None or t["time_in_call_secs"] <= xfer))
+    out["t_tools"] = min(tools, work)
+    out["t_thinking"] = work - out["t_tools"]
+    over = sum(out.values()) - end
+    if over > 0:
+        out["t_caller_talk"] = max(0.0, out["t_caller_talk"] - over)
+    return out
+
 
 
 IDENT_LABELS = {"phone": "By phone number", "name": "By name and company", "unidentified": "Not identified"}
@@ -392,6 +473,10 @@ def main():
             "flagged": sum(bool(c["flags"]) for c in real),
             "serious_flags": sum(bool(set(c["flags"]) & SERIOUS) for c in real),
         }
+        # Average seconds per conversation, by where they went (see time_split).
+        timed = [c["time"] for c in real if c["time"]]
+        for k in TIME_KEYS:
+            row[k] = round(sum(t[k] for t in timed) / len(timed), 1) if timed else None
         if day >= now_pt.date():
             row["partial"] = True
             row["as_of"] = now_pt.strftime("%-I:%M %p")
